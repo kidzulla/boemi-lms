@@ -4,7 +4,7 @@ info:
   description: Modul kuis & ujian LMS. Self-hosted, satu instalasi = satu sekolah.
   license:
     name: Proprietary
-  version: 2.0.1
+  version: 2.0.2
 servers:
 - url: /api/v1
 paths:

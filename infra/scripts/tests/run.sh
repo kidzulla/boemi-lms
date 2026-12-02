@@ -215,6 +215,23 @@ check "satu commit + tag" bash -c "[ \"\$(git -C '$PUB' rev-list --count main)\"
 check "work tree publik bersih" bash -c "[ -z \"\$(git -C '$PUB' status --porcelain)\" ]"
 check "tag yang sudah ada → ditolak" bash -c "! '$MIRROR' v9.9.9 --dest '$PUB' >/dev/null 2>&1"
 check "tag bukan vX.Y.Z → ditolak" bash -c "! '$MIRROR' rilis-1 --dest '$PUB' >/dev/null 2>&1"
+# --push: main dan tag dikirim sebagai dua push terpisah ke origin.
+ORIGIN="$TMP/mirror-origin.git" PUB2="$TMP/mirror-pub2"
+mgit init -q --bare "$ORIGIN"
+cat >"$ORIGIN/hooks/pre-receive" <<'HOOK'
+#!/usr/bin/env bash
+refs=""
+while read -r _ _ ref; do refs="$refs $ref"; done
+echo "$refs" >>"$(dirname "$0")/../pushes.log"
+HOOK
+chmod +x "$ORIGIN/hooks/pre-receive"
+mgit clone -q "$ORIGIN" "$PUB2" 2>/dev/null
+git -C "$PUB2" config user.name tes && git -C "$PUB2" config user.email tes@contoh.invalid
+"$MIRROR" v9.9.9 --dest "$PUB2" --push >/dev/null 2>&1 || bad "mirror --push berjalan"
+check "--push mengirim main" bash -c "git -C '$ORIGIN' rev-parse -q --verify refs/heads/main >/dev/null"
+check "--push mengirim tag" bash -c "git -C '$ORIGIN' rev-parse -q --verify refs/tags/v9.9.9 >/dev/null"
+check "main dan tag dalam dua push terpisah" bash -c "[ \"\$(wc -l <'$ORIGIN/pushes.log' | tr -d ' ')\" = 2 ] && sed -n 1p '$ORIGIN/pushes.log' | grep -qx ' refs/heads/main' && sed -n 2p '$ORIGIN/pushes.log' | grep -qx ' refs/tags/v9.9.9'"
+
 echo "RAHASIA=1" >"$SRC/.env" && mgit -C "$SRC" add -f .env && mgit -C "$SRC" commit -q -m bocor
 check "file .env di snapshot → ditolak" bash -c "! '$MIRROR' v9.9.10 --dest '$PUB' >/dev/null 2>&1"
 check "penolakan tidak mengubah repo publik" bash -c "[ -f '$PUB/README.md' ] && [ \"\$(git -C '$PUB' rev-list --count main)\" = 1 ]"

@@ -268,6 +268,9 @@ jobs:
     # (ADR-24); push lewat deploy key memicu CI repo publik, yang lalu membangun
     # image dan menerbitkan GitHub Release. Di repo publik dan di fork variabel
     # itu kosong, jadi job ini dilewati.
+    # Deploy key WAJIB ditambahkan lewat web (Settings → Deploy keys), bukan
+    # lewat `gh repo deploy-key add`: kunci yang dibuat aplikasi OAuth tanpa
+    # scope `workflow` ditolak saat push yang memuat .github/workflows/.
     name: Salin rilis ke repo publik
     if: startsWith(github.ref, 'refs/tags/v') && vars.PUBLIC_MIRROR_REPO != ''
     needs: [backend, frontend, infra, budget]

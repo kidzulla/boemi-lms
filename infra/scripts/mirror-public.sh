@@ -68,6 +68,10 @@ git -C "$DEST" tag "$TAG"
 printf 'mirror-public: commit + tag %s dibuat di %s\n' "$TAG" "$DEST"
 
 if [ -n "$PUSH" ]; then
-  git -C "$DEST" push origin main "refs/tags/$TAG"
+  # Dua push terpisah: bila main dan tag dikirim dalam satu push, GitHub hanya
+  # memulai run CI untuk main, sehingga job rilis (yang berjalan saat tag)
+  # tidak pernah jalan. Terjadi di rilis v2.0.0.
+  git -C "$DEST" push origin main
+  git -C "$DEST" push origin "refs/tags/$TAG"
   printf 'mirror-public: main + %s di-push\n' "$TAG"
 fi

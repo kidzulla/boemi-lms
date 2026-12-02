@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE attempts SET violation_count = violation_count + 1 WHERE id = $1 RETURNING violation_count",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "violation_count",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d1460bf82b74c6766f385f9c2db3209b37a7dcaca1fb611ac0ae40531a3001f5"
+}

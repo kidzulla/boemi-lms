@@ -1,0 +1,7 @@
+dist
+storybook-static
+playwright-report
+test-results
+src/routeTree.gen.ts
+src/api/schema.d.ts
+pnpm-lock.yaml

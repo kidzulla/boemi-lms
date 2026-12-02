@@ -1,0 +1,58 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, lower(username::text) AS \"username_key!\", username::text AS \"username!\",\n                  full_name, nisn, class_id, (status = 'active') AS \"active!\"\n           FROM users\n           WHERE role = 'student' AND username = ANY(($1::text[])::citext[])",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "username_key!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "username!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "full_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "nisn",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "class_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 6,
+        "name": "active!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      false,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "2749c5fc85d9d1aa4b013e2b904d298e82292bdc5185a35c00de83c7ec98a47b"
+}

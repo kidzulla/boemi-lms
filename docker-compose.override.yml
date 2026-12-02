@@ -1,0 +1,20 @@
+# Hanya untuk pengembangan lokal (TRD 16.2): dibaca otomatis oleh `docker compose`
+# di samping docker-compose.yml. Jangan disalin ke paket rilis.
+services:
+  web:
+    build:
+      context: .
+      dockerfile: infra/docker/web.Dockerfile
+    ports: ["8000:80"]
+
+  app:
+    build:
+      context: .
+      dockerfile: infra/docker/api.Dockerfile
+    ports: ["8080:8080"]
+    environment:
+      APP_ENV: development
+      COOKIE_SECURE: "false"
+
+  db:
+    ports: ["5432:5432"]              # agar sqlx-cli & tes integrasi bisa konek dari host

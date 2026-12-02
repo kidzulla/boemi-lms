@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.id, r.title, r.code::text AS \"code!\",\n             (SELECT count(*) FROM attempts a WHERE a.room_id = r.id AND a.submitted_at IS NOT NULL) AS \"submitted!\",\n             (SELECT count(*) FROM users u\n               JOIN room_target_classes rtc ON rtc.class_id = u.class_id\n               WHERE rtc.room_id = r.id AND u.role = 'student' AND u.status = 'active') AS \"expected!\",\n             EXISTS (SELECT 1 FROM room_target_classes rtc WHERE rtc.room_id = r.id) AS \"has_targets!\"\n           FROM rooms r\n           WHERE r.teacher_id = $1 AND r.status = 'active'\n           ORDER BY r.activated_at, r.title",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "title",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "code!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "submitted!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "expected!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "has_targets!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "311e3605dd2905db1c1d496a4a2f02701f915ce58a0299498c7087e80f1c4ddd"
+}

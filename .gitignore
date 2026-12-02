@@ -1,0 +1,30 @@
+# Rahasia & env lokal
+.env
+.env.*
+!.env.example
+
+# Rust
+backend/target/
+**/*.rs.bk
+
+# Node / frontend
+node_modules/
+frontend/dist/
+frontend/storybook-static/
+frontend/playwright-report/
+frontend/test-results/
+frontend/.vite/
+
+# Data lokal
+/data/
+*.log
+
+# OS & editor
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Scratch
+/tmp/
+dist/

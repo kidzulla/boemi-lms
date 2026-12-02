@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"n!\" FROM rooms r\n           WHERE r.teacher_id = $1\n             AND ($2::text IS NULL OR r.status::text = $2)\n             AND ($3::uuid IS NULL OR r.subject_id = $3)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "n!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "468536fc4f27d1753ff27b65a9d5280f370d7e42562a02b94e08b750299b9d71"
+}

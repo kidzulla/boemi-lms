@@ -1,0 +1,177 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.id, r.teacher_id, r.subject_id, s.name AS subject_name, r.code::text AS \"code!\",\n             r.title, r.opening_text, r.start_label_at, r.end_label_at, r.duration_minutes,\n             r.shuffle_questions, r.shuffle_options,\n             r.max_focus_violations::int4 AS \"max_focus_violations!\", r.status::text AS \"status!\",\n             r.question_count, r.locked_at, r.activated_at, r.closed_at, r.created_at, r.updated_at,\n             (SELECT count(*) FROM attempts a WHERE a.room_id = r.id) AS \"started!\",\n             (SELECT count(*) FROM attempts a WHERE a.room_id = r.id AND a.submitted_at IS NOT NULL) AS \"submitted!\",\n             (SELECT count(*) FROM users u\n               JOIN room_target_classes rtc ON rtc.class_id = u.class_id\n               WHERE rtc.room_id = r.id AND u.role = 'student' AND u.status = 'active') AS \"expected!\",\n             EXISTS (SELECT 1 FROM room_target_classes rtc WHERE rtc.room_id = r.id) AS \"has_targets!\",\n             (SELECT count(*) FROM (\n                SELECT a.student_id FROM attempts a WHERE a.room_id = r.id\n                UNION\n                SELECT u.id FROM room_target_classes rtc JOIN users u ON u.class_id = rtc.class_id\n                 WHERE rtc.room_id = r.id AND u.role = 'student' AND u.status = 'active') p) AS \"participants!\",\n             (SELECT avg(a.score)::float8 FROM attempts a\n               WHERE a.room_id = r.id AND a.submitted_at IS NOT NULL) AS \"average_score?\"\n           FROM rooms r\n           JOIN subjects s ON s.id = r.subject_id\n           WHERE r.teacher_id = $1\n             AND ($2::text IS NULL OR r.status::text = $2)\n             AND ($3::uuid IS NULL OR r.subject_id = $3)\n             AND ($4::uuid IS NULL OR r.id = $4)\n           ORDER BY r.updated_at DESC, r.created_at DESC\n           LIMIT $5 OFFSET $6",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "teacher_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "subject_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "subject_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "code!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "title",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "opening_text",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "start_label_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 8,
+        "name": "end_label_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 9,
+        "name": "duration_minutes",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 10,
+        "name": "shuffle_questions",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 11,
+        "name": "shuffle_options",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 12,
+        "name": "max_focus_violations!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 13,
+        "name": "status!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 14,
+        "name": "question_count",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 15,
+        "name": "locked_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 16,
+        "name": "activated_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 17,
+        "name": "closed_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 18,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 19,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 20,
+        "name": "started!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 21,
+        "name": "submitted!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 22,
+        "name": "expected!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 23,
+        "name": "has_targets!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 24,
+        "name": "participants!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 25,
+        "name": "average_score?",
+        "type_info": "Float8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      null,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      null,
+      null,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "8127df8c21c963353aca18715f437121e273e9e7e62e32236d8efd5a5d780239"
+}

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE questions q SET position = s.rn\n           FROM (SELECT id, row_number() OVER (ORDER BY position) AS rn\n                 FROM questions WHERE room_id = $1) s\n           WHERE q.id = s.id AND q.position <> s.rn",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c18218b68f121b510670b85a289d86785db17a5d99c7ff507d55a4fcd72e8b4d"
+}

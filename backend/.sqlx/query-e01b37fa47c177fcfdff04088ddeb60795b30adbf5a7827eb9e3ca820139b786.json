@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ai_config SET last_error_code = $1, last_error_at = $2\n         WHERE id = 1 AND verified_fingerprint = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Timestamptz",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e01b37fa47c177fcfdff04088ddeb60795b30adbf5a7827eb9e3ca820139b786"
+}

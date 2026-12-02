@@ -1,0 +1,74 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.id, c.name, c.academic_year, c.archived_at, c.created_at,\n             (SELECT count(*) FROM users u\n               WHERE u.class_id = c.id AND u.role = 'student' AND u.status = 'active') AS \"active_students!\",\n             (SELECT count(DISTINCT ta.subject_id) FROM teaching_assignments ta\n               JOIN subjects s ON s.id = ta.subject_id AND s.archived_at IS NULL\n               WHERE ta.class_id = c.id) AS \"subjects_assigned!\",\n             (SELECT count(*) FROM room_target_classes rtc WHERE rtc.class_id = c.id) AS \"rooms!\",\n             (EXISTS (SELECT 1 FROM users u WHERE u.class_id = c.id)\n              OR EXISTS (SELECT 1 FROM teaching_assignments ta WHERE ta.class_id = c.id)\n              OR EXISTS (SELECT 1 FROM room_target_classes rtc WHERE rtc.class_id = c.id)\n              OR EXISTS (SELECT 1 FROM attempts a WHERE a.class_id_snapshot = c.id)) AS \"in_use!\"\n           FROM classes c\n           WHERE ($1::int = 2 OR ($1::int = 0 AND c.archived_at IS NULL) OR ($1::int = 1 AND c.archived_at IS NOT NULL))\n             AND ($2::text IS NULL OR c.name ILIKE $2 ESCAPE '\\')\n             AND ($3::uuid IS NULL OR c.id = $3)\n           ORDER BY c.academic_year DESC, c.name ASC\n           LIMIT $4 OFFSET $5",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "academic_year",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "archived_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 4,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 5,
+        "name": "active_students!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "subjects_assigned!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "rooms!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "in_use!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Text",
+        "Uuid",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "cb02cb707ded17d47df1ac345d0a9aedfd0d0edec197449cf34f136183c7893e"
+}

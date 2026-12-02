@@ -1,0 +1,122 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.provider, c.base_url, c.model, c.api_key_ciphertext, c.api_key_hint,\n                  c.key_version,\n                  c.daily_limit, c.max_questions_per_request, c.monthly_token_limit,\n                  c.enabled, c.consented_at,\n                  c.consented_by, u.full_name AS \"consented_by_name?\",\n                  c.verified_fingerprint, c.verified_at, c.last_error_code,\n                  c.last_error_at, c.updated_at\n           FROM ai_config c\n           LEFT JOIN users u ON u.id = c.consented_by\n           WHERE c.id = 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "provider",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "base_url",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "model",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "api_key_ciphertext",
+        "type_info": "Bytea"
+      },
+      {
+        "ordinal": 4,
+        "name": "api_key_hint",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "key_version",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 6,
+        "name": "daily_limit",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 7,
+        "name": "max_questions_per_request",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 8,
+        "name": "monthly_token_limit",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 9,
+        "name": "enabled",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 10,
+        "name": "consented_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 11,
+        "name": "consented_by",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 12,
+        "name": "consented_by_name?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 13,
+        "name": "verified_fingerprint",
+        "type_info": "Bytea"
+      },
+      {
+        "ordinal": 14,
+        "name": "verified_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 15,
+        "name": "last_error_code",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 16,
+        "name": "last_error_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 17,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "5fe88b19e1a2e96af90c0c3563d56448f4d46739b57960aa60f8330a77d42ff4"
+}

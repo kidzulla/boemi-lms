@@ -1,0 +1,68 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.id, s.name, s.archived_at, s.created_at,\n             (SELECT count(DISTINCT ta.teacher_id) FROM teaching_assignments ta\n               JOIN users u ON u.id = ta.teacher_id AND u.status = 'active'\n               WHERE ta.subject_id = s.id) AS \"teachers!\",\n             (SELECT count(DISTINCT ta.class_id) FROM teaching_assignments ta\n               JOIN classes c ON c.id = ta.class_id AND c.archived_at IS NULL\n               WHERE ta.subject_id = s.id) AS \"classes_assigned!\",\n             (SELECT count(*) FROM rooms r WHERE r.subject_id = s.id) AS \"rooms!\",\n             (EXISTS (SELECT 1 FROM teaching_assignments ta WHERE ta.subject_id = s.id)\n              OR EXISTS (SELECT 1 FROM rooms r WHERE r.subject_id = s.id)) AS \"in_use!\"\n           FROM subjects s\n           WHERE ($1::int = 2 OR ($1::int = 0 AND s.archived_at IS NULL) OR ($1::int = 1 AND s.archived_at IS NOT NULL))\n             AND ($2::text IS NULL OR s.name ILIKE $2 ESCAPE '\\')\n             AND ($3::uuid IS NULL OR s.id = $3)\n           ORDER BY s.name ASC\n           LIMIT $4 OFFSET $5",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "archived_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 3,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 4,
+        "name": "teachers!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "classes_assigned!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "rooms!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "in_use!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Text",
+        "Uuid",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "e163d67f603c42bcddce1d9f235776c54531a512702239f7d0f06736eec999f8"
+}

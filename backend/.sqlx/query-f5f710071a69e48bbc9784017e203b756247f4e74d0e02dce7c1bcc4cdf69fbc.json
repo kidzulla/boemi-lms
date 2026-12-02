@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"n!\" FROM attempts a\n           JOIN rooms r ON r.id = a.room_id\n           WHERE a.submitted_at IS NULL AND r.status = 'active'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "n!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "f5f710071a69e48bbc9784017e203b756247f4e74d0e02dce7c1bcc4cdf69fbc"
+}

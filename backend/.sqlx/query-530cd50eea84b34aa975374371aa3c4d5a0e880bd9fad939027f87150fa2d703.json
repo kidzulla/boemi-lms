@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE questions q SET position = s.pos\n           FROM unnest($2::uuid[]) WITH ORDINALITY AS s(id, pos)\n           WHERE q.id = s.id AND q.room_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "530cd50eea84b34aa975374371aa3c4d5a0e880bd9fad939027f87150fa2d703"
+}

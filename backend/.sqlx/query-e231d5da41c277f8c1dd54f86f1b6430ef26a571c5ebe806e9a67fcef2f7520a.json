@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT rtc.room_id, rtc.class_id, c.name, c.academic_year\n           FROM room_target_classes rtc\n           JOIN classes c ON c.id = rtc.class_id\n           WHERE rtc.room_id = ANY($1)\n           ORDER BY c.academic_year DESC, c.name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "room_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "class_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "academic_year",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "e231d5da41c277f8c1dd54f86f1b6430ef26a571c5ebe806e9a67fcef2f7520a"
+}

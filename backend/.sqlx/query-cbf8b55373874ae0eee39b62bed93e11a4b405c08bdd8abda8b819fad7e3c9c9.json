@@ -1,0 +1,82 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT u.id, u.full_name, u.username::text AS \"username!\", u.nisn, u.class_id,\n                  c.name AS \"class_name?\", c.academic_year AS \"academic_year?\",\n                  u.status::text AS \"status!\", u.created_at, u.last_login_at\n           FROM users u\n           LEFT JOIN classes c ON c.id = u.class_id\n           WHERE u.role = ($1::text)::user_role\n             AND ($2::int = 2 OR ($2::int = 0 AND u.status = 'active') OR ($2::int = 1 AND u.status = 'inactive'))\n             AND ($3::uuid IS NULL OR u.class_id = $3)\n             AND ($4::text IS NULL OR u.full_name ILIKE $4 ESCAPE '\\'\n                  OR u.username::text ILIKE $4 ESCAPE '\\' OR u.nisn ILIKE $4 ESCAPE '\\')\n             AND ($5::uuid IS NULL OR u.id = $5)\n           ORDER BY u.full_name ASC, u.created_at ASC\n           LIMIT $6 OFFSET $7",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "full_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "username!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "nisn",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "class_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 5,
+        "name": "class_name?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "academic_year?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "status!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 9,
+        "name": "last_login_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int4",
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      true,
+      true,
+      false,
+      false,
+      null,
+      false,
+      true
+    ]
+  },
+  "hash": "cbf8b55373874ae0eee39b62bed93e11a4b405c08bdd8abda8b819fad7e3c9c9"
+}

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE(SUM(input_tokens + output_tokens), 0)::bigint AS \"tokens!\"\n           FROM ai_generations\n           WHERE quota_day BETWEEN $1 AND $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tokens!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Date",
+        "Date"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "4b89aef383ffa00a057f7bca3cc60957c5a641e91b59df5507878136c5401a59"
+}

@@ -1,0 +1,76 @@
+[package]
+name = "boemi-api"
+description = "Binary Axum: router, extractor auth/peran, handler; memuat worker (MVP)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+default-run = "boemi-api"
+
+[[bin]]
+name = "boemi-api"
+path = "src/main.rs"
+
+[[bin]]
+name = "export-openapi"
+path = "src/bin/export_openapi.rs"
+
+[[bin]]
+name = "boemi-admin"
+path = "src/bin/boemi_admin.rs"
+
+[[bin]]
+name = "seed"
+path = "src/bin/seed.rs"
+
+# Eval kualitas template soal AI (TRD 6.14). Memanggil API berbayar: hanya
+# dijalankan manual, tidak pernah di CI. Tidak masuk image rilis.
+[[bin]]
+name = "ai-eval"
+path = "src/bin/ai_eval.rs"
+
+[dependencies]
+boemi-domain = { workspace = true }
+boemi-infra = { workspace = true }
+boemi-worker = { workspace = true }
+
+anyhow = { workspace = true }
+axum = { workspace = true }
+axum-extra = { workspace = true }
+chacha20poly1305 = { workspace = true }
+clap = { workspace = true }
+hmac = { workspace = true }
+futures-util = { workspace = true }
+governor = { workspace = true }
+moka = { workspace = true }
+rand = { workspace = true }
+reqwest = { workspace = true }
+rpassword = { workspace = true }
+rust_xlsxwriter = { workspace = true }
+rustix = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+sqlx = { workspace = true }
+subtle = { workspace = true }
+thiserror = { workspace = true }
+time = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tower = { workspace = true }
+tower-http = { workspace = true }
+tower_governor = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+utoipa = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+boemi-test-support = { workspace = true }
+calamine = { workspace = true }
+flate2 = { workspace = true }
+image = { workspace = true }
+http-body-util = { workspace = true }
+time = { workspace = true }
+uuid = { workspace = true }

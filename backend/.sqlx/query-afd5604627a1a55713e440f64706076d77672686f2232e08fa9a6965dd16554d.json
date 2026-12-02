@@ -1,0 +1,126 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.id AS room_id, r.code, r.title, r.subject_id, s.name AS subject_name,\n                  u.full_name AS teacher_name, r.question_count, r.duration_minutes,\n                  r.status::text AS \"room_status!\", r.closed_at,\n                  EXISTS (SELECT 1 FROM room_target_classes rtc\n                          WHERE rtc.room_id = r.id AND rtc.class_id = $2) AS \"in_target_class!\",\n                  a.id AS \"attempt_id?\", a.started_at AS \"started_at?\",\n                  a.submitted_at AS \"submitted_at?\", a.submit_reason::text AS \"submit_reason?\",\n                  a.correct_count AS \"correct_count?\", a.total_questions AS \"total_questions?\",\n                  a.score AS \"score?\"\n           FROM rooms r\n           JOIN subjects s ON s.id = r.subject_id\n           JOIN users u ON u.id = r.teacher_id\n           LEFT JOIN attempts a ON a.room_id = r.id AND a.student_id = $1\n           WHERE ($3::uuid IS NULL OR r.id = $3)\n             AND (a.id IS NOT NULL\n                  OR (r.status = 'closed' AND EXISTS (\n                        SELECT 1 FROM room_target_classes rtc\n                        WHERE rtc.room_id = r.id AND rtc.class_id = $2)))\n           ORDER BY COALESCE(a.submitted_at, a.started_at, r.closed_at) DESC NULLS LAST,\n                    r.created_at DESC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "room_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "code",
+        "type_info": "Bpchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "title",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "subject_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "subject_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "teacher_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "question_count",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 7,
+        "name": "duration_minutes",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 8,
+        "name": "room_status!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "closed_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 10,
+        "name": "in_target_class!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 11,
+        "name": "attempt_id?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 12,
+        "name": "started_at?",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 13,
+        "name": "submitted_at?",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 14,
+        "name": "submit_reason?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 15,
+        "name": "correct_count?",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 16,
+        "name": "total_questions?",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 17,
+        "name": "score?",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null,
+      true,
+      null,
+      false,
+      false,
+      true,
+      null,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "afd5604627a1a55713e440f64706076d77672686f2232e08fa9a6965dd16554d"
+}

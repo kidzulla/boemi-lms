@@ -1,0 +1,13 @@
+# Konteks build image (infra/docker/*.Dockerfile): hanya source yang dibutuhkan.
+.git
+.env
+.env.*
+!.env.example
+**/target
+**/node_modules
+frontend/dist
+frontend/storybook-static
+frontend/test-results
+frontend/playwright-report
+dist
+loadtest/results

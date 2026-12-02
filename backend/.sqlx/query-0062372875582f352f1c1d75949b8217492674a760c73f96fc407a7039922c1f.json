@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM ai_generations\n         WHERE teacher_id = $1 AND room_id = $2 AND status = 'succeeded'\n           AND saved_count = 0 AND drafts IS NOT NULL AND finished_at > $3\n         ORDER BY finished_at DESC\n         LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "0062372875582f352f1c1d75949b8217492674a760c73f96fc407a7039922c1f"
+}

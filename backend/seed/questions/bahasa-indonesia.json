@@ -1,0 +1,112 @@
+[
+  {
+    "body": "Kata baku di bawah ini adalah …",
+    "image": null,
+    "options": [
+      "apotik",
+      "nasehat",
+      "apotek",
+      "aktifitas"
+    ],
+    "answer": 2
+  },
+  {
+    "body": "Kalimat yang menggunakan huruf kapital dengan benar adalah …",
+    "image": null,
+    "options": [
+      "ibu pergi ke pasar.",
+      "Kami berlibur ke Pulau Bali.",
+      "Dia tinggal di jakarta.",
+      "saya suka membaca."
+    ],
+    "answer": 1
+  },
+  {
+    "body": "Perhatikan diagram batang jumlah buku yang dipinjam empat kelas (batang dihitung dari kiri). Kalimat yang sesuai dengan diagram adalah …",
+    "image": "diagram-batang.png",
+    "options": [
+      "Kelas ketiga meminjam buku paling banyak.",
+      "Kelas pertama meminjam buku paling banyak.",
+      "Semua kelas meminjam jumlah yang sama.",
+      "Kelas keempat meminjam paling sedikit."
+    ],
+    "answer": 0
+  },
+  {
+    "body": "Sinonim dari kata 'gembira' adalah …",
+    "image": null,
+    "options": [
+      "Sedih",
+      "Senang",
+      "Marah",
+      "Takut"
+    ],
+    "answer": 1
+  },
+  {
+    "body": "Unsur intrinsik cerpen yang menunjukkan tempat dan waktu kejadian disebut …",
+    "image": null,
+    "options": [
+      "Tema",
+      "Alur",
+      "Latar",
+      "Amanat"
+    ],
+    "answer": 2
+  },
+  {
+    "body": "Penulisan tanggal surat yang tepat adalah …",
+    "image": null,
+    "options": [
+      "Bandung, 5 November 2026",
+      "Bandung 5, November 2026",
+      "bandung, 5 november 2026",
+      "Bandung; 5 November 2026"
+    ],
+    "answer": 0
+  },
+  {
+    "body": "Perhatikan gambar segitiga berikut. Kata yang tepat untuk menyebut bangun pada gambar adalah …",
+    "image": "segitiga-3-4.png",
+    "options": [
+      "Segi empat",
+      "Lingkaran",
+      "Segitiga",
+      "Persegi"
+    ],
+    "answer": 2
+  },
+  {
+    "body": "Kalimat tanya yang tepat untuk menanyakan alasan adalah …",
+    "image": null,
+    "options": [
+      "Di mana kamu tinggal?",
+      "Mengapa kamu terlambat?",
+      "Siapa namamu?",
+      "Kapan kamu datang?"
+    ],
+    "answer": 1
+  },
+  {
+    "body": "Antonim dari kata 'rajin' adalah …",
+    "image": null,
+    "options": [
+      "Giat",
+      "Tekun",
+      "Malas",
+      "Cermat"
+    ],
+    "answer": 2
+  },
+  {
+    "body": "Paragraf yang kalimat utamanya terletak di awal disebut paragraf …",
+    "image": null,
+    "options": [
+      "Induktif",
+      "Deduktif",
+      "Campuran",
+      "Naratif"
+    ],
+    "answer": 1
+  }
+]

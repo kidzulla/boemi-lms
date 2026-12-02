@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT\n             count(*) AS \"running!\",\n             COALESCE(\n               EXTRACT(EPOCH FROM ($1::timestamptz - min(deadline_at) FILTER (WHERE deadline_at < $1)))::float8,\n               0\n             ) AS \"lag!\"\n           FROM attempts\n           WHERE submitted_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "running!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "lag!",
+        "type_info": "Float8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "58fd7ccff753d39f6f41b1e97b53cdf1435b10c6f4593a1b433a83b3fe44851c"
+}

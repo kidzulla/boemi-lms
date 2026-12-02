@@ -1,0 +1,9 @@
+# Path yang TIDAK ikut ke repo publik (dibaca infra/scripts/mirror-public.sh).
+# Satu path per baris, relatif ke root repo, tanpa wildcard. Baris kosong dan
+# baris berawalan # diabaikan.
+
+# Konfigurasi lokal tim.
+.claude
+
+# Bukti uji internal (tangkapan layar instalasi uji).
+docs/uji

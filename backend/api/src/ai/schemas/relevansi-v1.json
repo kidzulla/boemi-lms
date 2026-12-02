@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "relevansi-v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "reason", "suggestions"],
+  "properties": {
+    "verdict": { "type": "string", "enum": ["relevant", "partial", "irrelevant"] },
+    "reason": { "type": "string", "minLength": 1, "maxLength": 500 },
+    "suggestions": {
+      "type": "array",
+      "maxItems": 3,
+      "items": { "type": "string", "minLength": 1, "maxLength": 200 }
+    }
+  }
+}

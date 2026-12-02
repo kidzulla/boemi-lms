@@ -1,0 +1,130 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH p AS (\n                 SELECT a.student_id FROM attempts a WHERE a.room_id = $1\n                 UNION\n                 SELECT u.id FROM room_target_classes rtc\n                   JOIN users u ON u.class_id = rtc.class_id\n                  WHERE rtc.room_id = $1 AND u.role = 'student' AND u.status = 'active'\n               )\n               SELECT u.id AS \"student_id!\", u.full_name AS \"full_name!\", u.nisn,\n                      c.id AS \"class_id?\", c.name AS \"class_name?\", c.academic_year AS \"academic_year?\",\n                      EXISTS (SELECT 1 FROM room_target_classes rtc\n                              WHERE rtc.room_id = $1 AND rtc.class_id = c.id) AS \"in_target_class!\",\n                      a.started_at AS \"started_at?\", a.deadline_at AS \"deadline_at?\",\n                      a.submitted_at AS \"submitted_at?\", a.submit_reason::text AS \"submit_reason?\",\n                      a.correct_count AS \"correct_count?\", a.total_questions AS \"total_questions?\",\n                      a.score AS \"score?\",\n                      a.id AS \"attempt_id?\",\n                      COALESCE(a.violation_count, 0) AS \"violation_count!\",\n                      COALESCE(a.violations_forgiven, 0) AS \"violations_forgiven!\",\n                      COALESCE(a.amnesty_count, 0) AS \"amnesty_count!\",\n                      (SELECT count(*) FROM focus_violations f\n                        WHERE f.attempt_id = a.id AND f.kind = 'page_closed') AS \"page_closed_count!\"\n                 FROM p\n                 JOIN users u ON u.id = p.student_id\n                 LEFT JOIN attempts a ON a.room_id = $1 AND a.student_id = u.id\n                 LEFT JOIN classes c ON c.id = COALESCE(a.class_id_snapshot, u.class_id)\n                ORDER BY c.name NULLS LAST, u.full_name, u.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "student_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "full_name!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "nisn",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "class_id?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "class_name?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "academic_year?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "in_target_class!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 7,
+        "name": "started_at?",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 8,
+        "name": "deadline_at?",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 9,
+        "name": "submitted_at?",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 10,
+        "name": "submit_reason?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 11,
+        "name": "correct_count?",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 12,
+        "name": "total_questions?",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 13,
+        "name": "score?",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 14,
+        "name": "attempt_id?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 15,
+        "name": "violation_count!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 16,
+        "name": "violations_forgiven!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 17,
+        "name": "amnesty_count!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 18,
+        "name": "page_closed_count!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      null,
+      false,
+      false,
+      true,
+      null,
+      true,
+      false,
+      true,
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "849896293d3111c838478f3011686f8199732020650c61abe159eca5421f9d7a"
+}

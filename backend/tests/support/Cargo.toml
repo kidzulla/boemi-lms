@@ -1,0 +1,24 @@
+[package]
+name = "boemi-test-support"
+description = "Builder fixture untuk tes integrasi (pool Postgres, app router)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+boemi-api = { workspace = true }
+boemi-domain = { workspace = true }
+boemi-infra = { workspace = true }
+axum = { workspace = true }
+http-body-util = { workspace = true }
+serde_json = { workspace = true }
+sqlx = { workspace = true }
+time = { workspace = true }
+tokio = { workspace = true }
+tower = { workspace = true }
+uuid = { workspace = true }

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE rooms SET status = 'draft', activated_at = NULL, updated_at = $2 WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "53975eb58a5871bcb5dd0e4d10dfad1c9891ecbddddf19ca8a3fb62b8816b3b7"
+}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE attempts\n           SET submitted_at = NULL, submit_reason = NULL, score = NULL, correct_count = NULL,\n               active_session_id = $2\n           WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b2b1213226a773882a21c51b72626ece8ac5d80c9662366aa861d4b63c20375e"
+}

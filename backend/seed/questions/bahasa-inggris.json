@@ -1,0 +1,112 @@
+[
+  {
+    "body": "She ___ to school every day.",
+    "image": null,
+    "options": [
+      "go",
+      "goes",
+      "going",
+      "gone"
+    ],
+    "answer": 1
+  },
+  {
+    "body": "Look at the bar chart (count the bars from the left). Which bar is the tallest?",
+    "image": "diagram-batang.png",
+    "options": [
+      "The first bar",
+      "The second bar",
+      "The third bar",
+      "The fourth bar"
+    ],
+    "answer": 2
+  },
+  {
+    "body": "The opposite of 'cold' is …",
+    "image": null,
+    "options": [
+      "hot",
+      "wet",
+      "dark",
+      "slow"
+    ],
+    "answer": 0
+  },
+  {
+    "body": "We ___ playing football yesterday afternoon.",
+    "image": null,
+    "options": [
+      "are",
+      "is",
+      "were",
+      "was"
+    ],
+    "answer": 2
+  },
+  {
+    "body": "Look at the picture. The shape is a …",
+    "image": "segitiga-3-4.png",
+    "options": [
+      "circle",
+      "square",
+      "triangle",
+      "rectangle"
+    ],
+    "answer": 2
+  },
+  {
+    "body": "Choose the correct sentence.",
+    "image": null,
+    "options": [
+      "He don't like tea.",
+      "He doesn't likes tea.",
+      "He doesn't like tea.",
+      "He not like tea."
+    ],
+    "answer": 2
+  },
+  {
+    "body": "My mother's sister is my …",
+    "image": null,
+    "options": [
+      "uncle",
+      "aunt",
+      "cousin",
+      "niece"
+    ],
+    "answer": 1
+  },
+  {
+    "body": "'Thank you very much.' The best reply is …",
+    "image": null,
+    "options": [
+      "You're welcome.",
+      "Good night.",
+      "See you.",
+      "I'm fine."
+    ],
+    "answer": 0
+  },
+  {
+    "body": "The plural of 'child' is …",
+    "image": null,
+    "options": [
+      "childs",
+      "childes",
+      "children",
+      "childrens"
+    ],
+    "answer": 2
+  },
+  {
+    "body": "There ___ a book on the table.",
+    "image": null,
+    "options": [
+      "are",
+      "is",
+      "am",
+      "be"
+    ],
+    "answer": 1
+  }
+]

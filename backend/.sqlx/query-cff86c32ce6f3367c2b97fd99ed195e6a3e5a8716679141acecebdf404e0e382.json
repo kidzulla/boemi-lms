@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE users\n           SET full_name = $2, username = ($3::text)::citext, nisn = $4, class_id = $5\n           WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cff86c32ce6f3367c2b97fd99ed195e6a3e5a8716679141acecebdf404e0e382"
+}

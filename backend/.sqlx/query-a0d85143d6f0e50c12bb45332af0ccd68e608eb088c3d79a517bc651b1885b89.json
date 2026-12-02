@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE school_profile\n           SET name = $1, npsn = $2, address = $3, phone = $4, email = $5, headmaster_name = $6,\n               primary_color = $7, login_welcome_text = $8, updated_by = $9, updated_at = $10\n           WHERE id = 1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Bpchar",
+        "Text",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a0d85143d6f0e50c12bb45332af0ccd68e608eb088c3d79a517bc651b1885b89"
+}

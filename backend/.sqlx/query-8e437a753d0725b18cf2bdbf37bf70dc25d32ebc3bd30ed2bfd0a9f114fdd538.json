@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO focus_violations (id, attempt_id, kind, occurred_at, duration_ms)\n           VALUES ($1, $2, ($3::text)::violation_kind, $4, $5)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Timestamptz",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8e437a753d0725b18cf2bdbf37bf70dc25d32ebc3bd30ed2bfd0a9f114fdd538"
+}

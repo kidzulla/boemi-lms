@@ -1,0 +1,80 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT name, npsn, address, phone, email, headmaster_name, logo_key,\n                  primary_color::text AS \"primary_color!\", login_bg_key, login_welcome_text, updated_at\n           FROM school_profile WHERE id = 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "npsn",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "address",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "phone",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "email",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "headmaster_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "logo_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "primary_color!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "login_bg_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "login_welcome_text",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      null,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "04890adbb3c8c85005c017d557c5af69f069b83efe1abd8060efcfb259ba6970"
+}

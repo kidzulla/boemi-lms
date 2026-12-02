@@ -1,0 +1,74 @@
+[workspace]
+resolver = "3"
+members = ["api", "domain", "infra", "worker", "tests/support"]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2024"
+rust-version = "1.91"
+license = "LicenseRef-Proprietary"
+publish = false
+
+[workspace.dependencies]
+boemi-domain = { path = "domain" }
+boemi-infra = { path = "infra" }
+boemi-worker = { path = "worker" }
+boemi-api = { path = "api" }
+boemi-test-support = { path = "tests/support" }
+
+anyhow = "1"
+argon2 = { version = "0.5", features = ["std"] }
+axum = { version = "0.8", features = ["macros", "multipart"] }
+axum-extra = { version = "0.12", features = ["cookie"] }
+base64 = "0.22"
+# Hanya untuk tes: membaca kembali .xlsx hasil ekspor.
+calamine = "0.38"
+# Enkripsi API key provider AI (ADR-20): XChaCha20-Poly1305, Rust murni.
+chacha20poly1305 = "0.10"
+clap = { version = "4", features = ["derive"] }
+governor = "0.10"
+hmac = "0.12"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+# Hanya untuk tes: membuka respons gzip.
+flate2 = "1"
+fast_image_resize = { version = "5", features = ["image"] }
+http-body-util = "0.1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+moka = { version = "0.12", features = ["future"] }
+rand = "0.9"
+# Cek versi baru (ADR-09): rustls + ring + webpki-roots, tanpa OpenSSL/CA sistem.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+rpassword = "7"
+# Rekap nilai guru sebagai .xlsx (ADR-18). Hanya menulis; tanpa fitur tambahan.
+rust_xlsxwriter = "0.103"
+rustix = { version = "1", features = ["fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+subtle = "2"
+sqlx = { version = "0.8", default-features = false, features = [
+  "runtime-tokio", "tls-none", "postgres", "macros", "migrate", "json", "uuid", "time",
+] }
+thiserror = "2"
+time = { version = "0.3", features = ["serde", "serde-well-known", "formatting", "parsing", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "net", "fs", "sync"] }
+# Hanya CancellationToken untuk Batalkan generate soal (S18, ADR-22).
+tokio-util = { version = "0.7", default-features = false }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.7", features = ["trace", "request-id", "timeout", "catch-panic", "compression-gzip"] }
+tower_governor = { version = "0.8", default-features = false, features = ["axum"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
+utoipa = { version = "6", features = ["axum_extras", "yaml", "uuid", "time"] }
+uuid = { version = "1", features = ["v5", "v7", "serde"] }
+webp = "0.3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# Dependensi (decoder gambar, libwebp, argon2) dioptimalkan juga di profil dev
+# supaya tes pipeline gambar selesai jauh di bawah batas 10 detik.
+[profile.dev.package."*"]
+opt-level = 2

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COUNT(*) AS \"used!\"\n           FROM ai_generations\n           WHERE teacher_id = $1 AND quota_day = $2 AND counts_toward_quota",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "used!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Date"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "80fb68be6159d471a38e6f514dd683f2d97bf1f6263352247dd993d293d64f10"
+}

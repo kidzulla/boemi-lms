@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ai_generations\n         SET relevance = $2, status = $3,\n             cost_estimate = CASE WHEN $6::float8 IS NULL OR $7::float8 IS NULL THEN cost_estimate\n               ELSE ((input_tokens + $4) * $6 + (output_tokens + $5) * $7) / 1000000.0 END,\n             cost_currency = COALESCE($8, cost_currency),\n             input_tokens = input_tokens + $4, output_tokens = output_tokens + $5\n         WHERE id = $1 AND status = 'relevance_check'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb",
+        "Text",
+        "Int8",
+        "Int8",
+        "Float8",
+        "Float8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b2d484760db75ab02a20faf40658473fe649fe99cfc3ede0eaedbe4dc0b5339e"
+}

@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE attempts\n           SET violations_forgiven = violation_count, amnesty_count = amnesty_count + 1\n           WHERE id = $1 RETURNING amnesty_count",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "amnesty_count",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "45c05bb1b0fa32ff15631c1a1db3deb99de318b41004631e6b922e47bc61c4b6"
+}

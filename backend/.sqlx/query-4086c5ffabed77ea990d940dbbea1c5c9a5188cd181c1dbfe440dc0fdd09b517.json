@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE school_profile SET logo_key = $1, updated_by = $2, updated_at = $3 WHERE id = 1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4086c5ffabed77ea990d940dbbea1c5c9a5188cd181c1dbfe440dc0fdd09b517"
+}

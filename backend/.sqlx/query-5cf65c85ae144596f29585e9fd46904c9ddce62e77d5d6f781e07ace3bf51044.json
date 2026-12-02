@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM ai_generations\n           WHERE teacher_id = $1\n             AND status IN ('relevance_check', 'awaiting_confirmation', 'generating')",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5cf65c85ae144596f29585e9fd46904c9ddce62e77d5d6f781e07ace3bf51044"
+}

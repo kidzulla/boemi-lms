@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) FILTER (WHERE archived_at IS NULL) AS \"active!\",\n                  count(*) FILTER (WHERE archived_at IS NOT NULL) AS \"archived!\"\n           FROM subjects\n           WHERE ($1::text IS NULL OR name ILIKE $1 ESCAPE '\\')",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "active!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "archived!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "391984b54ac89a770556856cf05841459375edeac0a7557a750dd342ec81aea3"
+}

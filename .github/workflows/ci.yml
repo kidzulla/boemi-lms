@@ -1,0 +1,298 @@
+# CI dasar (docs/TRD.md 9 & 16.4). Setiap PR wajib hijau; branch main diproteksi.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*.*.*"]
+  pull_request:
+
+# Push baru ke branch/PR yang sama membatalkan run lama yang belum selesai.
+# Run tag rilis tidak pernah dibatalkan.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+  DATABASE_URL: postgres://boemi:boemi@localhost:5432/boemi
+
+jobs:
+  backend:
+    name: Backend (fmt, clippy, sqlx, nextest, audit, deny)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: boemi
+          POSTGRES_USER: boemi
+          POSTGRES_PASSWORD: boemi
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U boemi -d boemi"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      # 31 binary tes integrasi ditautkan sekaligus; dengan debuginfo penuh
+      # linker di runner mati (Bus error). Lokasi panic tetap tercetak.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.91.0
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest,sqlx-cli@0.8.6,cargo-audit,cargo-deny
+      - name: Migrasi ke Postgres CI
+        run: sqlx migrate run --source migrations
+      - name: cargo fmt --check
+        run: cargo fmt --all -- --check
+      - name: cargo clippy -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: cargo sqlx prepare --check
+        run: cargo sqlx prepare --check --workspace -- --all-targets
+      - name: cargo nextest (unit + integrasi Postgres)
+        run: cargo nextest run --workspace
+      - name: cargo audit
+        run: cargo audit
+      - name: cargo deny
+        run: cargo deny check
+      - name: contracts/openapi.yaml harus sama dengan hasil generate
+        run: |
+          cargo run --quiet --bin export-openapi > ../contracts/openapi.yaml
+          git diff --exit-code -- ../contracts/openapi.yaml
+
+  frontend:
+    name: Frontend (tsc, eslint, vitest, kontrak OpenAPI)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          # Versi pnpm dari "packageManager" di frontend/package.json (tidak ada package.json di root).
+          package_json_file: frontend/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Tipe API dari contracts/openapi.yaml harus mutakhir
+        run: |
+          pnpm openapi
+          git diff --exit-code -- src/api/schema.d.ts
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm format:check
+      - run: pnpm test
+      - run: pnpm build
+
+  infra:
+    name: Skrip rilis (shellcheck + tes stub docker)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck -x infra/scripts/*.sh infra/scripts/ci/*.sh infra/scripts/tests/*.sh
+      - run: bash infra/scripts/tests/run.sh
+
+  budget:
+    # Target TRD 8: halaman ujian (JS + CSS, gzip) < 150 KB. Rilis (tag) wajib lulus.
+    name: Anggaran ukuran halaman ujian
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          # Versi pnpm dari "packageManager" di frontend/package.json (tidak ada package.json di root).
+          package_json_file: frontend/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm size:exam
+
+  images:
+    # Hanya saat tag rilis vX.Y.Z (ADR-09), supaya menit Actions tidak habis
+    # untuk build Rust di setiap merge ke main. Membangun amd64 + arm64 untuk
+    # paket sekolah; arm64 lewat emulasi QEMU yang lambat untuk Rust (1–2 jam).
+    # Image di luar rilis dibangun lokal dengan `make release-image`.
+    name: Build & publish image
+    # Repo utama yang punya mirror publik (vars.PUBLIC_MIRROR_REPO) tidak
+    # membangun rilis sendiri: job `mirror` menyalin tag ke repo publik, dan CI
+    # repo publik itulah yang membangun image dan menerbitkan rilis (ADR-24).
+    if: startsWith(github.ref, 'refs/tags/v') && vars.PUBLIC_MIRROR_REPO == ''
+    needs: [backend, frontend, infra]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - image: boemi-api
+            dockerfile: infra/docker/api.Dockerfile
+          - image: boemi-web
+            dockerfile: infra/docker/web.Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          # ORG = pemilik repo GitHub; docker-compose.yml paket rilis memakai nama ini.
+          images: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  e2e:
+    # Pengganti deploy staging (belum ada VPS staging): stack Docker yang sama
+    # dengan paket rilis, dipasang dengan install.sh, lalu Playwright viewport HP.
+    # Hanya saat tag rilis (job ini ikut build image Rust, boros menit Actions);
+    # rilis wajib lulus. Sebelum tag, jalankan e2e di lokal.
+    name: E2E Playwright di stack Docker
+    if: startsWith(github.ref, 'refs/tags/v') && vars.PUBLIC_MIRROR_REPO == ''
+    needs: [backend, frontend, infra]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          # Versi pnpm dari "packageManager" di frontend/package.json (tidak ada package.json di root).
+          package_json_file: frontend/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+        working-directory: frontend
+      - run: pnpm exec playwright install --with-deps chromium
+        working-directory: frontend
+      - uses: docker/setup-buildx-action@v3
+      - name: Build image lokal (amd64) + paket v0.0.0-ci
+        run: |
+          org="${GITHUB_REPOSITORY_OWNER,,}"
+          for img in api web; do
+            docker buildx build --load -f "infra/docker/$img.Dockerfile" \
+              --cache-from type=gha,scope=e2e-$img --cache-to type=gha,mode=max,scope=e2e-$img \
+              -t "ghcr.io/$org/boemi-$img:0.0.0-ci" .
+          done
+          infra/scripts/build-release.sh v0.0.0-ci --org "$org" --out dist
+      - run: infra/scripts/ci/e2e.sh dist/boemi-v0.0.0-ci.zip
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-results
+          path: frontend/test-results/
+          retention-days: 7
+
+  release:
+    # Tag vX.Y.Z (docs/TRD.md 9 langkah 6, ADR-09): paket rilis → uji upgrade
+    # dari rilis sebelumnya + backup/restore dengan image yang baru diterbitkan
+    # → GitHub Release berisi zip, arsip source, latest.json (cek versi baru), SHA256SUMS.
+    name: Paket rilis + uji upgrade & restore
+    if: startsWith(github.ref, 'refs/tags/v') && vars.PUBLIC_MIRROR_REPO == ''
+    needs: [images, budget, e2e]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Rakit paket rilis
+        run: infra/scripts/build-release.sh "$GITHUB_REF_NAME" --org "${GITHUB_REPOSITORY_OWNER,,}" --repo "$GITHUB_REPOSITORY" --out dist
+      - name: Unduh paket rilis sebelumnya (bila ada)
+        id: prev
+        run: |
+          prev="$(gh release list --exclude-drafts --exclude-pre-releases --limit 50 --json tagName \
+            -q '.[].tagName' | grep -vx "$GITHUB_REF_NAME" | head -n 1 || true)"
+          if [ -n "$prev" ]; then
+            gh release download "$prev" -p 'boemi-v*.zip' -D prev
+            echo "zip=$(ls prev/boemi-v*.zip | grep -v source | head -n 1)" >> "$GITHUB_OUTPUT"
+          else
+            echo "Rilis pertama: uji upgrade memakai paket yang sama."
+            echo "zip=dist/boemi-$GITHUB_REF_NAME.zip" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Uji upgrade & restore (Docker sungguhan)
+        run: infra/scripts/ci/upgrade-test.sh "${{ steps.prev.outputs.zip }}" "dist/boemi-$GITHUB_REF_NAME.zip" --pull
+      - name: Terbitkan GitHub Release
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/boemi-*.zip dist/boemi-*-source.tar.gz dist/latest.json dist/SHA256SUMS \
+            --title "Boemi LMS $GITHUB_REF_NAME" --generate-notes
+
+  mirror:
+    # Hanya di repo utama yang mengisi vars.PUBLIC_MIRROR_REPO (owner/nama repo
+    # publik) dan secrets.PUBLIC_MIRROR_DEPLOY_KEY (deploy key repo publik
+    # dengan akses tulis). Menyalin tag rilis ke repo publik sebagai satu commit
+    # (ADR-24); push lewat deploy key memicu CI repo publik, yang lalu membangun
+    # image dan menerbitkan GitHub Release. Di repo publik dan di fork variabel
+    # itu kosong, jadi job ini dilewati.
+    name: Salin rilis ke repo publik
+    if: startsWith(github.ref, 'refs/tags/v') && vars.PUBLIC_MIRROR_REPO != ''
+    needs: [backend, frontend, infra, budget]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      PUBLIC_MIRROR_REPO: ${{ vars.PUBLIC_MIRROR_REPO }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Siapkan deploy key repo publik
+        env:
+          MIRROR_KEY: ${{ secrets.PUBLIC_MIRROR_DEPLOY_KEY }}
+        run: |
+          [ -n "$MIRROR_KEY" ] || { echo "secrets.PUBLIC_MIRROR_DEPLOY_KEY kosong"; exit 1; }
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$MIRROR_KEY" > ~/.ssh/mirror
+          chmod 600 ~/.ssh/mirror
+          # Host key github.com dipatok (bukan ssh-keyscan) supaya tidak percaya buta.
+          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" >> ~/.ssh/known_hosts
+      - name: Snapshot → commit + tag di repo publik
+        env:
+          GIT_SSH_COMMAND: ssh -i ~/.ssh/mirror -o IdentitiesOnly=yes
+        run: |
+          git clone "git@github.com:${PUBLIC_MIRROR_REPO}.git" "$RUNNER_TEMP/public"
+          git -C "$RUNNER_TEMP/public" config user.name "github-actions[bot]"
+          git -C "$RUNNER_TEMP/public" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          infra/scripts/mirror-public.sh "$GITHUB_REF_NAME" --dest "$RUNNER_TEMP/public" --push

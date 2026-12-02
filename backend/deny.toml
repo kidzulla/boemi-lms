@@ -1,0 +1,31 @@
+# cargo-deny: kerentanan & lisensi dependensi (docs/TRD.md 9, langkah 3)
+[graph]
+all-features = false
+
+[advisories]
+# Keduanya hanya ada di Cargo.lock karena resolver mengunci dependensi opsional
+# sqlx-mysql (rsa) dan sqlx-sqlite (libsqlite3-sys); fitur itu tidak diaktifkan
+# dan kodenya tidak ikut dikompilasi. Tinjau ulang saat upgrade sqlx.
+ignore = [
+  { id = "RUSTSEC-2023-0071", reason = "rsa hanya dipakai sqlx-mysql; fitur mysql tidak aktif" },
+  { id = "RUSTSEC-2026-0459", reason = "libsqlite3-sys hanya dipakai sqlx-sqlite; fitur sqlite tidak aktif" },
+]
+
+[licenses]
+allow = [
+  "MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause",
+  "ISC", "Zlib", "Unicode-3.0", "Unicode-DFS-2016", "MPL-2.0", "CC0-1.0", "OpenSSL",
+  "BSL-1.0", "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.8
+# Crate workspace (publish = false) berlisensi proprietary, tidak perlu diperiksa.
+private = { ignore = true }
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

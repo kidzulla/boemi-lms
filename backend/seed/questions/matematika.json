@@ -1,0 +1,112 @@
+[
+  {
+    "body": "Hasil dari 3/4 + 1/2 adalah …",
+    "image": null,
+    "options": [
+      "5/4",
+      "4/6",
+      "1",
+      "3/8"
+    ],
+    "answer": 0
+  },
+  {
+    "body": "Perhatikan gambar segitiga siku-siku berikut. Sisi tegaknya 3 cm dan 4 cm (setiap tanda = 1 cm). Panjang sisi miringnya adalah …",
+    "image": "segitiga-3-4.png",
+    "options": [
+      "5 cm",
+      "6 cm",
+      "7 cm",
+      "12 cm"
+    ],
+    "answer": 0
+  },
+  {
+    "body": "Nilai x yang memenuhi 2x + 5 = 17 adalah …",
+    "image": null,
+    "options": [
+      "5",
+      "6",
+      "7",
+      "11"
+    ],
+    "answer": 1
+  },
+  {
+    "body": "Keliling persegi dengan sisi 7 cm adalah …",
+    "image": null,
+    "options": [
+      "14 cm",
+      "21 cm",
+      "28 cm",
+      "49 cm"
+    ],
+    "answer": 2
+  },
+  {
+    "body": "Perhatikan diagram batang berikut (batang dihitung dari kiri). Batang yang menunjukkan nilai terbesar adalah …",
+    "image": "diagram-batang.png",
+    "options": [
+      "Batang pertama",
+      "Batang kedua",
+      "Batang ketiga",
+      "Batang keempat"
+    ],
+    "answer": 2
+  },
+  {
+    "body": "Bentuk sederhana dari 18/24 adalah …",
+    "image": null,
+    "options": [
+      "2/3",
+      "3/4",
+      "4/6",
+      "6/8"
+    ],
+    "answer": 1
+  },
+  {
+    "body": "Rata-rata dari 6, 8, 10, dan 12 adalah …",
+    "image": null,
+    "options": [
+      "8",
+      "9",
+      "10",
+      "11"
+    ],
+    "answer": 1
+  },
+  {
+    "body": "Hasil dari (-3) × 4 adalah …",
+    "image": null,
+    "options": [
+      "-12",
+      "-7",
+      "7",
+      "12"
+    ],
+    "answer": 0
+  },
+  {
+    "body": "Sudut yang besarnya 90° disebut sudut …",
+    "image": null,
+    "options": [
+      "Lancip",
+      "Siku-siku",
+      "Tumpul",
+      "Lurus"
+    ],
+    "answer": 1
+  },
+  {
+    "body": "25% dari 200 adalah …",
+    "image": null,
+    "options": [
+      "25",
+      "40",
+      "50",
+      "75"
+    ],
+    "answer": 2
+  }
+]

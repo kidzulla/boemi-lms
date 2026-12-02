@@ -1,0 +1,113 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.code::text AS \"room_code!\", r.status::text AS \"room_status!\",\n                  u.id AS \"student_id!\", u.full_name AS \"full_name!\",\n                  c.name AS \"class_name?\",\n                  a.started_at AS \"started_at?\", a.deadline_at AS \"deadline_at?\",\n                  a.submitted_at AS \"submitted_at?\", a.submit_reason::text AS \"submit_reason?\",\n                  COALESCE(a.violation_count, 0) AS \"violation_count!\",\n                  COALESCE(a.violations_forgiven, 0) AS \"violations_forgiven!\",\n                  COALESCE(a.amnesty_count, 0) AS \"amnesty_count!\",\n                  r.max_focus_violations::int4 AS \"max_focus_violations!\",\n                  lv.kind::text AS \"last_violation_kind?\", lv.occurred_at AS \"last_violation_at?\",\n                  (SELECT count(*) FROM focus_violations f\n                    WHERE f.attempt_id = a.id AND f.kind = 'page_closed') AS \"page_closed_count!\"\n             FROM rooms r\n             JOIN users u ON u.id = $2\n             LEFT JOIN attempts a ON a.room_id = r.id AND a.student_id = u.id\n             LEFT JOIN classes c ON c.id = COALESCE(a.class_id_snapshot, u.class_id)\n             LEFT JOIN LATERAL (\n               SELECT f.kind, f.occurred_at FROM focus_violations f\n                WHERE f.attempt_id = a.id AND f.kind <> 'page_closed'\n                ORDER BY f.occurred_at DESC LIMIT 1\n             ) lv ON true\n            WHERE r.id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "room_code!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "room_status!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "student_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "full_name!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "class_name?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "started_at?",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 6,
+        "name": "deadline_at?",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 7,
+        "name": "submitted_at?",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 8,
+        "name": "submit_reason?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "violation_count!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 10,
+        "name": "violations_forgiven!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 11,
+        "name": "amnesty_count!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 12,
+        "name": "max_focus_violations!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 13,
+        "name": "last_violation_kind?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 14,
+        "name": "last_violation_at?",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 15,
+        "name": "page_closed_count!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      false,
+      null
+    ]
+  },
+  "hash": "63fde27e60e63c1fea7268c4a8b60b63528517c8e6c12c317bd4ca89411dd184"
+}

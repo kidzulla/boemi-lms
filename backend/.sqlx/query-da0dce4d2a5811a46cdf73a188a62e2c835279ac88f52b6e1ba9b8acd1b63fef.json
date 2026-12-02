@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT o.id, o.question_id, o.position, o.body, o.image_key, o.is_correct\n           FROM question_options o\n           JOIN questions q ON q.id = o.question_id\n           WHERE q.room_id = $1\n           ORDER BY q.position, o.position",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "question_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "position",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "body",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "image_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "is_correct",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "da0dce4d2a5811a46cdf73a188a62e2c835279ac88f52b6e1ba9b8acd1b63fef"
+}

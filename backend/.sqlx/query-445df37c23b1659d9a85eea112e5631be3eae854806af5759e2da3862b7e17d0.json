@@ -1,0 +1,94 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.id, r.code, r.title, r.subject_id, s.name AS subject_name,\n                  u.full_name AS teacher_name, r.opening_text, r.duration_minutes, r.question_count,\n                  r.shuffle_questions, r.shuffle_options, r.status::text AS \"status!\",\n                  r.max_focus_violations::int4 AS \"max_focus_violations!\"\n           FROM rooms r\n           JOIN subjects s ON s.id = r.subject_id\n           JOIN users u ON u.id = r.teacher_id\n           WHERE r.code = $1\n           FOR SHARE OF r",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "code",
+        "type_info": "Bpchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "title",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "subject_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "subject_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "teacher_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "opening_text",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "duration_minutes",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 8,
+        "name": "question_count",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 9,
+        "name": "shuffle_questions",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 10,
+        "name": "shuffle_options",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 11,
+        "name": "status!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 12,
+        "name": "max_focus_violations!",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bpchar"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "445df37c23b1659d9a85eea112e5631be3eae854806af5759e2da3862b7e17d0"
+}

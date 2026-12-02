@@ -1,0 +1,3 @@
+# cargo-audit: alasan pengabaian ada di deny.toml [advisories].ignore
+[advisories]
+ignore = ["RUSTSEC-2023-0071", "RUSTSEC-2026-0459"]

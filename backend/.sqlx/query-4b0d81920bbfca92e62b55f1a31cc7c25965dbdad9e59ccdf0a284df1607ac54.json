@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) FILTER (WHERE status = 'active') AS \"active!\",\n                  count(*) FILTER (WHERE status = 'inactive') AS \"inactive!\"\n           FROM users u\n           WHERE u.role = ($1::text)::user_role\n             AND ($2::uuid IS NULL OR u.class_id = $2)\n             AND ($3::text IS NULL OR u.full_name ILIKE $3 ESCAPE '\\'\n                  OR u.username::text ILIKE $3 ESCAPE '\\' OR u.nisn ILIKE $3 ESCAPE '\\')",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "active!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "inactive!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "4b0d81920bbfca92e62b55f1a31cc7c25965dbdad9e59ccdf0a284df1607ac54"
+}

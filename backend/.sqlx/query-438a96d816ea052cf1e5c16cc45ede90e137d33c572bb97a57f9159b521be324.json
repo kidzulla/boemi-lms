@@ -1,0 +1,82 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, room_id, student_id, deadline_at, submitted_at,\n                  submit_reason::text AS \"submit_reason?\", score, correct_count,\n                  violation_count, violations_forgiven, amnesty_count\n           FROM attempts WHERE id = $1 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "room_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "student_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "deadline_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 4,
+        "name": "submitted_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 5,
+        "name": "submit_reason?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "score",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 7,
+        "name": "correct_count",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 8,
+        "name": "violation_count",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 9,
+        "name": "violations_forgiven",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 10,
+        "name": "amnesty_count",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      null,
+      true,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "438a96d816ea052cf1e5c16cc45ede90e137d33c572bb97a57f9159b521be324"
+}

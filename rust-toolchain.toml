@@ -1,0 +1,5 @@
+# rust-toolchain.toml
+[toolchain]
+channel = "1.91.0"        # pin ke stable terbaru saat kickoff; naik versi hanya lewat PR
+components = ["rustfmt", "clippy"]
+profile = "minimal"

@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"n!\" FROM attempt_answers aa\n           JOIN question_options o ON o.id = aa.option_id\n           WHERE aa.attempt_id = $1 AND o.is_correct",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "n!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "1c294427b6d2a7eed21bcafd16a92f1dc338269508708c1cf4626537d832c304"
+}

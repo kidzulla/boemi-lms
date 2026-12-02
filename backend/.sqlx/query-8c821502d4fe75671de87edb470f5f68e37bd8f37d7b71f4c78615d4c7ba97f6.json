@@ -1,0 +1,130 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, teacher_id, room_id, params, provider, model, prompt_version, status,\n                relevance, error_code, drafts, requested_count, produced_count,\n                discarded_count, saved_count, input_tokens, output_tokens, created_at,\n                finished_at\n         FROM ai_generations WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "teacher_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "room_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "params",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 4,
+        "name": "provider",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "model",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "prompt_version",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "status",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "relevance",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 9,
+        "name": "error_code",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "drafts",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 11,
+        "name": "requested_count",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 12,
+        "name": "produced_count",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 13,
+        "name": "discarded_count",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 14,
+        "name": "saved_count",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 15,
+        "name": "input_tokens",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 16,
+        "name": "output_tokens",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 17,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 18,
+        "name": "finished_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "8c821502d4fe75671de87edb470f5f68e37bd8f37d7b71f4c78615d4c7ba97f6"
+}

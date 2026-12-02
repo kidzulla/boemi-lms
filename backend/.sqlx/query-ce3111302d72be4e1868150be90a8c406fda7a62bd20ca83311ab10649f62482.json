@@ -1,0 +1,77 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT g.teacher_id, u.full_name,\n                  COUNT(*) FILTER (WHERE g.status = 'succeeded') AS \"succeeded!\",\n                  COUNT(*) FILTER (WHERE g.status = 'failed') AS \"failed!\",\n                  COUNT(*) FILTER (WHERE g.status = 'blocked') AS \"blocked!\",\n                  COALESCE(SUM(g.produced_count), 0)::bigint AS \"questions!\",\n                  COALESCE(SUM(g.input_tokens), 0)::bigint AS \"input_tokens!\",\n                  COALESCE(SUM(g.output_tokens), 0)::bigint AS \"output_tokens!\",\n                  SUM(g.cost_estimate) FILTER (WHERE g.cost_currency = 'USD') AS cost_usd,\n                  SUM(g.cost_estimate) FILTER (WHERE g.cost_currency = 'IDR') AS cost_idr\n           FROM ai_generations g\n           JOIN users u ON u.id = g.teacher_id\n           WHERE g.quota_day BETWEEN $1 AND $2\n           GROUP BY g.teacher_id, u.full_name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "teacher_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "full_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "succeeded!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "failed!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "blocked!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "questions!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "input_tokens!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "output_tokens!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "cost_usd",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 9,
+        "name": "cost_idr",
+        "type_info": "Float8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Date",
+        "Date"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "ce3111302d72be4e1868150be90a8c406fda7a62bd20ca83311ab10649f62482"
+}

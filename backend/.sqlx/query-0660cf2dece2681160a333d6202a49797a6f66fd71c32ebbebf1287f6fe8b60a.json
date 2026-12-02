@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE users\n           SET password_hash = $2,\n               username = COALESCE(($3::text)::citext, username),\n               failed_login_count = 0,\n               locked_until = NULL\n           WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0660cf2dece2681160a333d6202a49797a6f66fd71c32ebbebf1287f6fe8b60a"
+}

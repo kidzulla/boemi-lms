@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE rooms SET status = 'active', activated_at = $2,\n             locked_at = COALESCE(locked_at, $2), updated_at = $2,\n             question_count = (SELECT count(*) FROM questions q WHERE q.room_id = rooms.id)\n           WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ac730907a4de17d536f7ac19ccde790e43dea3749768b3a98cc70b344fece719"
+}

@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT q.id, q.position,\n             count(o.id) AS \"option_count!\",\n             count(o.id) FILTER (WHERE o.is_correct) AS \"correct_count!\"\n           FROM questions q\n           LEFT JOIN question_options o ON o.question_id = q.id\n           WHERE q.room_id = $1\n           GROUP BY q.id, q.position\n           ORDER BY q.position",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "position",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 2,
+        "name": "option_count!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "correct_count!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "7dd4be13500cdff6ece02b64ea0ba5929f9502bb713ac3c5dc1daf1be76a91c7"
+}

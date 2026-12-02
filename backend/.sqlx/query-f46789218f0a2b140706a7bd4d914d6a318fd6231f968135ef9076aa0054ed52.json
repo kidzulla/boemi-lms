@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO attempt_answers (attempt_id, question_id, option_id, client_seq, saved_at)\n           VALUES ($1, $2, $3, $4, $5)\n           ON CONFLICT (attempt_id, question_id) DO UPDATE\n             SET option_id = EXCLUDED.option_id, client_seq = EXCLUDED.client_seq,\n                 saved_at = EXCLUDED.saved_at\n             WHERE attempt_answers.client_seq < EXCLUDED.client_seq",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f46789218f0a2b140706a7bd4d914d6a318fd6231f968135ef9076aa0054ed52"
+}

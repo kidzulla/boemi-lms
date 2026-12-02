@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ai_generations SET drafts = NULL\n         WHERE id = $1 AND status = 'succeeded' AND saved_count = 0 AND drafts IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "358535de6b955f2a10bbdf30bbdda8bf1ab4b87c3e93efa5ccefa5f392275f24"
+}

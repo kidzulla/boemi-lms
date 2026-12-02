@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE attempts\n           SET submitted_at = $2, submit_reason = ($3::text)::submit_reason,\n               correct_count = $4, score = $5\n           WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz",
+        "Text",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a7b73fabd742cb16c67957f17bd9b23c1172473c23c57ce2ecb6426e8938eb41"
+}

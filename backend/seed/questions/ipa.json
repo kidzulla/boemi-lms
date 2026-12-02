@@ -1,0 +1,112 @@
+[
+  {
+    "body": "Satuan SI untuk gaya adalah …",
+    "image": null,
+    "options": [
+      "Joule",
+      "Newton",
+      "Watt",
+      "Pascal"
+    ],
+    "answer": 1
+  },
+  {
+    "body": "Perhatikan diagram batang hasil pengukuran suhu empat wadah (batang dihitung dari kiri). Wadah dengan suhu tertinggi adalah …",
+    "image": "diagram-batang.png",
+    "options": [
+      "Wadah pertama",
+      "Wadah kedua",
+      "Wadah ketiga",
+      "Wadah keempat"
+    ],
+    "answer": 2
+  },
+  {
+    "body": "Proses perubahan wujud dari padat langsung menjadi gas disebut …",
+    "image": null,
+    "options": [
+      "Mencair",
+      "Menguap",
+      "Menyublim",
+      "Membeku"
+    ],
+    "answer": 2
+  },
+  {
+    "body": "Organ tumbuhan yang berfungsi menyerap air dan mineral dari tanah adalah …",
+    "image": null,
+    "options": [
+      "Daun",
+      "Batang",
+      "Bunga",
+      "Akar"
+    ],
+    "answer": 3
+  },
+  {
+    "body": "Perhatikan gambar bidang miring berbentuk segitiga siku-siku berikut. Jika tinggi 3 m dan alas 4 m, panjang lintasan bidang miringnya adalah …",
+    "image": "segitiga-3-4.png",
+    "options": [
+      "5 m",
+      "6 m",
+      "7 m",
+      "12 m"
+    ],
+    "answer": 0
+  },
+  {
+    "body": "Planet yang paling dekat dengan Matahari adalah …",
+    "image": null,
+    "options": [
+      "Venus",
+      "Merkurius",
+      "Bumi",
+      "Mars"
+    ],
+    "answer": 1
+  },
+  {
+    "body": "Alat ukur untuk mengukur massa benda adalah …",
+    "image": null,
+    "options": [
+      "Neraca",
+      "Termometer",
+      "Stopwatch",
+      "Mistar"
+    ],
+    "answer": 0
+  },
+  {
+    "body": "Zat yang mempercepat reaksi kimia tanpa ikut bereaksi disebut …",
+    "image": null,
+    "options": [
+      "Katalis",
+      "Pelarut",
+      "Indikator",
+      "Reaktan"
+    ],
+    "answer": 0
+  },
+  {
+    "body": "Bagian sel yang mengatur seluruh kegiatan sel adalah …",
+    "image": null,
+    "options": [
+      "Membran sel",
+      "Sitoplasma",
+      "Inti sel",
+      "Vakuola"
+    ],
+    "answer": 2
+  },
+  {
+    "body": "Energi yang dimiliki benda karena geraknya disebut energi …",
+    "image": null,
+    "options": [
+      "Potensial",
+      "Kinetik",
+      "Panas",
+      "Listrik"
+    ],
+    "answer": 1
+  }
+]

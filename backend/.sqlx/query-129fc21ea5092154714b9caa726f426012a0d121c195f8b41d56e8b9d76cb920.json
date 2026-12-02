@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT teacher_id, count(*) AS \"n!\" FROM rooms\n           WHERE status = 'active' AND teacher_id = ANY($1) GROUP BY teacher_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "teacher_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "n!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "129fc21ea5092154714b9caa726f426012a0d121c195f8b41d56e8b9d76cb920"
+}

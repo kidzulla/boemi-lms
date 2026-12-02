@@ -1,0 +1,5 @@
+# Build memakai cache query offline backend/.sqlx (docs/TRD.md 16.5),
+# jadi `cargo build`/`clippy` tidak butuh Postgres. `make sqlx-prepare`
+# memperbarui cache; cargo-sqlx mengatur ulang variabel ini sendiri.
+[env]
+SQLX_OFFLINE = "true"

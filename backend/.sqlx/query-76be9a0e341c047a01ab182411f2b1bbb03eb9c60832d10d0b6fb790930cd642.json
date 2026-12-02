@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ai_config (\n               id, provider, base_url, model, api_key_ciphertext, api_key_hint, key_version,\n               daily_limit, max_questions_per_request, monthly_token_limit,\n               enabled, consented_at, consented_by, verified_fingerprint, verified_at,\n               last_error_code, last_error_at, updated_at, updated_by)\n           VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,\n                   $16, $17, $18)\n           ON CONFLICT (id) DO UPDATE SET\n               provider = EXCLUDED.provider,\n               base_url = EXCLUDED.base_url,\n               model = EXCLUDED.model,\n               api_key_ciphertext = EXCLUDED.api_key_ciphertext,\n               api_key_hint = EXCLUDED.api_key_hint,\n               key_version = EXCLUDED.key_version,\n               daily_limit = EXCLUDED.daily_limit,\n               max_questions_per_request = EXCLUDED.max_questions_per_request,\n               monthly_token_limit = EXCLUDED.monthly_token_limit,\n               enabled = EXCLUDED.enabled,\n               consented_at = EXCLUDED.consented_at,\n               consented_by = EXCLUDED.consented_by,\n               verified_fingerprint = EXCLUDED.verified_fingerprint,\n               verified_at = EXCLUDED.verified_at,\n               last_error_code = EXCLUDED.last_error_code,\n               last_error_at = EXCLUDED.last_error_at,\n               updated_at = EXCLUDED.updated_at,\n               updated_by = EXCLUDED.updated_by",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Bytea",
+        "Text",
+        "Int2",
+        "Int2",
+        "Int2",
+        "Int8",
+        "Bool",
+        "Timestamptz",
+        "Uuid",
+        "Bytea",
+        "Timestamptz",
+        "Text",
+        "Timestamptz",
+        "Timestamptz",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "76be9a0e341c047a01ab182411f2b1bbb03eb9c60832d10d0b6fb790930cd642"
+}

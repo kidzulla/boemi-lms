@@ -1,0 +1,47 @@
+# Caddy 2: HTTPS otomatis, SPA statis, reverse proxy ke app Rust (docs/TRD.md 2).
+# APP_DOMAIN=localhost → Caddy memakai sertifikat lokal (tanpa Let's Encrypt).
+# ACME_EMAIL kosong (mis. APP_DOMAIN=localhost) membuat direktif `email` tanpa
+# argumen dan Caddy gagal start; docker-compose.yml dan nilai bawaan di bawah
+# mengisinya. install.sh mewajibkan email asli untuk domain sungguhan.
+{
+	email {$ACME_EMAIL:admin@localhost}
+}
+
+{$APP_DOMAIN:localhost} {
+	# Stream SSE dashboard pengawas (S13, ADR-16) tidak dikompresi: encoder
+	# menahan potongan kecil sampai buffernya penuh, jadi event bisa terlambat.
+	@compressible not path /api/v1/monitor/events
+	encode @compressible zstd gzip
+
+	# API & health ke proses Rust (API + worker di satu container).
+	# Caddy adalah tepi jaringan: X-Forwarded-For selalu ditimpa dengan IP klien
+	# sungguhan, supaya rate limit per IP (TRD 5) tidak bisa diakali header palsu.
+	# flush_interval -1: stream SSE pengawas (S13) diteruskan apa adanya, tidak
+	# di-buffer.
+	# /metrics sengaja tidak diteruskan (listener internal, TRD 8).
+	handle /api/* {
+		reverse_proxy app:8080 {
+			header_up X-Forwarded-For {remote_host}
+			flush_interval -1
+		}
+	}
+	handle /health {
+		reverse_proxy app:8080 {
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+
+	# SPA: file statis hasil build Vite, fallback ke index.html untuk route klien
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+}

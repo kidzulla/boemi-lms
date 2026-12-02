@@ -1,0 +1,22 @@
+/* Entry CSS: token diimpor sekali di sini (docs/DESIGN_SYSTEM.md). */
+@import "./tokens.css";
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    color: var(--color-text);
+    background-color: var(--color-surface-muted);
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    min-height: 100dvh;
+    margin: 0;
+  }
+
+  /* Fokus keyboard selalu terlihat: ring primary-500 2 px (DESIGN_SYSTEM 4) */
+  :focus-visible {
+    outline: 2px solid var(--color-primary-500);
+    outline-offset: 2px;
+  }
+}

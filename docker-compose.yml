@@ -1,0 +1,56 @@
+# Nama project dikunci: volume data (pgdata, images) tidak bergantung pada nama folder instalasi.
+name: boemi
+
+# Log tiap layanan dirotasi: maks 5 × 50 MB per container, total < 2 GB (docs/TRD.md 8).
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "50m", max-file: "5" }
+
+services:
+  web:                                   # Caddy + build SPA
+    image: ghcr.io/ORG/boemi-web:${APP_VERSION:-latest}
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment: { APP_DOMAIN: "${APP_DOMAIN}", ACME_EMAIL: "${ACME_EMAIL:-admin@localhost}" }
+    volumes: [caddy_data:/data]
+    depends_on: [app]
+    mem_limit: 64m
+    logging: *logging
+
+  app:                                   # API + worker Rust
+    image: ghcr.io/ORG/boemi-api:${APP_VERSION:-latest}
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - images:/var/lib/boemi/images
+      # Hanya-baca: /admin/system membaca penanda last-success / last-failure dari backup.sh.
+      - ${BACKUP_DIR:-/var/backups/boemi}:${BACKUP_DIR:-/var/backups/boemi}:ro
+    depends_on:
+      db: { condition: service_healthy }
+    mem_limit: 320m
+    logging: *logging
+
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: boemi
+      POSTGRES_USER: boemi
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    command: >
+      postgres -c shared_buffers=384MB -c effective_cache_size=1GB
+               -c work_mem=4MB -c maintenance_work_mem=64MB
+               -c max_connections=40
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U boemi -d boemi"]
+      interval: 5s
+    mem_limit: 768m
+    logging: *logging
+    # sengaja tanpa "ports": Postgres tidak terekspos ke luar
+
+volumes:
+  pgdata: {}
+  images: {}
+  caddy_data: {}

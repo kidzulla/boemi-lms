@@ -153,7 +153,7 @@ ai_key="$(envval "$D" AI_SECRET_KEY)"
 check "AI_SECRET_KEY dibuat saat upgrade dari versi lama" bash -c "[ \"\$(printf %s '$ai_key' | base64 -d 2>/dev/null | wc -c | tr -d ' ')\" = 32 ]"
 check "AI_SECRET_KEY ditulis sekali" [ "$(grep -c '^AI_SECRET_KEY=' "$D/.env")" = 1 ]
 check "AI_SECRET_KEY tidak tercetak saat upgrade" bash -c "! printf %s \"\$1\" | grep -qF \"\$2\"" _ "$out" "$ai_key"
-check "variabel AI lain ikut ditambahkan" [ "$(envval "$D" AI_TIMEOUT_SECONDS)/$(envval "$D" AI_MAX_CONCURRENT)/$(envval "$D" AI_FAKE_PROVIDER)" = "120/4/false" ]
+check "variabel AI lain ikut ditambahkan" [ "$(envval "$D" AI_TIMEOUT_SECONDS)/$(envval "$D" AI_MAX_CONCURRENT)/$(envval "$D" AI_FAKE_PROVIDER)" = "180/4/false" ]
 cp "$TMP/example.bak" "$D/.env.example"
 check "backup dibuat sebelum upgrade" bash -c "printf %s \"\$1\" | grep -q 'Backup sebelum upgrade:'" _ "$out"
 check "urutan: backup sebelum pull" bash -c "awk '/pg_dump/{d=NR} / pull/{p=NR} END{exit !(d && p && d < p)}' '$STUB_LOG'"

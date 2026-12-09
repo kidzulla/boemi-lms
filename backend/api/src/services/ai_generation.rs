@@ -246,7 +246,7 @@ async fn expire_confirmations(
 /// startup. Without this such a row would hold the teacher's single slot
 /// until the next restart.
 pub async fn reap_stale(state: &AppState, at: OffsetDateTime) -> Result<u64, sqlx::Error> {
-    let cutoff = at - state.ai.generate_timeout() - STALE_MARGIN;
+    let cutoff = at - state.ai.request_timeout() - STALE_MARGIN;
     let ended = ai_generations::fail_stale(&state.pool, &state.ai.tracked(), cutoff, at).await?;
     if !ended.is_empty() {
         tracing::warn!(
@@ -525,8 +525,9 @@ fn spawn_run(state: AppState, id: Uuid, phase: Phase) {
             let state = state.clone();
             let meter = meter.clone();
             async move {
-                // `AI_TIMEOUT_SECONDS` covers relevance, generate, and retries.
-                tokio::time::timeout(state.ai.generate_timeout(), run(&state, id, phase, &meter))
+                // The request budget covers relevance, every batch, and retries;
+                // each provider call also has its own `AI_TIMEOUT_SECONDS`.
+                tokio::time::timeout(state.ai.request_timeout(), run(&state, id, phase, &meter))
                     .await
             }
         });
@@ -556,6 +557,8 @@ fn spawn_run(state: AppState, id: Uuid, phase: Phase) {
 fn failure_code(failure: CallFailure) -> GenerationErrorCode {
     match failure {
         CallFailure::InvalidOutput => GenerationErrorCode::InvalidOutput,
+        CallFailure::Truncated => GenerationErrorCode::OutputTruncated,
+        CallFailure::Timeout => GenerationErrorCode::Timeout,
         // Key, balance, model, or a model that refuses every request shape:
         // retrying does not help, the super admin has to act (temuan
         // 2026-12-09).
@@ -688,18 +691,9 @@ async fn run(
     let result = generate_questions(&provider, &params, settings, meter).await;
     remember_mode().await;
     match result {
-        Ok(set) => {
-            let check = generation::check_drafts(
-                &set,
-                usize::try_from(params.option_count).unwrap_or(0),
-                usize::try_from(params.question_count).unwrap_or(0),
-            );
-            if check.drafts.is_empty() {
-                Ok(Outcome::Failed(GenerationErrorCode::InvalidOutput))
-            } else {
-                Ok(Outcome::Succeeded(check))
-            }
-        }
+        // At least one draft passed; fewer than asked is still a success
+        // (temuan 2026-12-09, 3.4): the counts tell the teacher.
+        Ok(check) => Ok(Outcome::Succeeded(check)),
         Err(failure) => {
             blame_config(failure).await;
             Ok(Outcome::Failed(failure_code(failure)))

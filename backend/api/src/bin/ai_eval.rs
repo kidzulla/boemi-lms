@@ -27,7 +27,9 @@ use boemi_api::ai::{
     generate::{CallSettings, ModeMemory, RetryPace, UsageMeter, check_relevance},
     net::{guarded_client, validate_base_url},
     pricing::effective_price,
-    prompt::{GENERATE_SCHEMA_NAME, generate_prompt, generate_schema, parse_questions},
+    prompt::{
+        GENERATE_SCHEMA_NAME, generate_prompt, generate_schema, parse_questions, question_set,
+    },
     provider::{AiProvider, AnyProvider, GenerateRequest, Routing, Usage},
     secret::ApiKey,
 };
@@ -248,30 +250,36 @@ async fn main() -> anyhow::Result<()> {
                     match provider.generate(&request).await {
                         Ok(output) => {
                             meter.add(output.usage);
-                            match parse_questions(&output.text) {
-                                Ok(parsed) => {
+                            let parsed = parse_questions(&output.text);
+                            if parsed.questions.is_empty() {
+                                note = format!("{note}; tidak cocok skema");
+                            } else {
+                                // A cut-off answer that was salvaged does not
+                                // count as matching the schema first time.
+                                if !parsed.salvaged && !output.truncated {
                                     totals.generate_schema_ok_first_try += 1;
-                                    let check = check_drafts(
-                                        &parsed,
-                                        usize::try_from(case.params.option_count).unwrap_or(0),
-                                        requested,
-                                    );
-                                    totals.produced += check.drafts.len();
-                                    totals.discarded += check.discarded;
-                                    note = format!(
-                                        "{note}; {} lolos, {} dibuang",
-                                        check.drafts.len(),
-                                        check.discarded
-                                    );
-                                    samples.push(Sample {
-                                        case: &case.id,
-                                        run,
-                                        params: &case.params,
-                                        drafts: check.drafts,
-                                        human_review: "",
-                                    });
                                 }
-                                Err(_) => note = format!("{note}; tidak cocok skema"),
+                                let mut check = check_drafts(
+                                    &question_set(&parsed),
+                                    usize::try_from(case.params.option_count).unwrap_or(0),
+                                    requested,
+                                );
+                                check.discarded += parsed.malformed;
+                                totals.produced += check.drafts.len();
+                                totals.discarded += check.discarded;
+                                note = format!(
+                                    "{note}; {} lolos, {} dibuang{}",
+                                    check.drafts.len(),
+                                    check.discarded,
+                                    if output.truncated { ", terpotong" } else { "" }
+                                );
+                                samples.push(Sample {
+                                    case: &case.id,
+                                    run,
+                                    params: &case.params,
+                                    drafts: check.drafts,
+                                    human_review: "",
+                                });
                             }
                         }
                         Err(_) => {

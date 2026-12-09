@@ -1,6 +1,12 @@
-//! The two provider calls of one generate request (`docs/TRD.md` 6.14):
+//! The provider calls of one generate request (`docs/TRD.md` 6.14):
 //! relevance check and question generation, each with the retry rules of the
 //! "Coba ulang" table and server-side validation of the answer.
+//!
+//! Questions are asked for in batches of [`BATCH_SIZE`] that run side by
+//! side; each batch survives a cut-off answer (a larger cap, the complete
+//! questions kept), and questions still missing get one top-up round. A
+//! request succeeds with whatever passed the check, also when that is fewer
+//! than asked (temuan 2026-12-09).
 //!
 //! Nothing here touches the database or the room, so the manual quality
 //! eval (`ai-eval`) runs exactly the code the application runs.
@@ -8,7 +14,7 @@
 use std::{
     sync::{
         Mutex, PoisonError,
-        atomic::{AtomicI64, Ordering},
+        atomic::{AtomicI64, AtomicU32, Ordering},
     },
     time::Duration,
 };
@@ -16,10 +22,13 @@ use std::{
 use boemi_domain::ai::{
     ConnectionFailure,
     generation::{
-        AiQuestionSet, GenerateParams, RELEVANCE_MAX_TOKENS, RelevanceOutput, SCHEMA_RETRIES,
-        SchemaMismatch, TRANSIENT_RETRIES, generate_max_tokens, retry_delay,
+        AiQuestionSet, BATCH_CONCURRENCY, DiscardReason, DraftCheck, GENERATE_MAX_TOKENS_CAP,
+        GenerateParams, RELEVANCE_MAX_TOKENS, RelevanceOutput, SCHEMA_RETRIES, TOP_UP_ROUNDS,
+        TRANSIENT_RETRIES, batch_sizes, check_drafts, escalated_cap, generate_max_tokens,
+        retry_delay,
     },
 };
+use futures_util::{StreamExt, stream};
 use serde_json::Value;
 
 use super::{
@@ -27,26 +36,61 @@ use super::{
         GENERATE_SCHEMA_NAME, RELEVANCE_SCHEMA_NAME, generate_prompt, generate_schema,
         parse_questions, parse_relevance, relevance_prompt, relevance_schema,
     },
-    provider::{AiProvider, GenerateError, GenerateRequest, OutputMode, Usage},
+    provider::{AiProvider, GenerateError, GenerateOutput, GenerateRequest, OutputMode, Usage},
 };
 
-/// The request shape the model accepts, shared by both calls of one request:
-/// seeded from `ai_config.verified_mode`, updated by every answer, so the
-/// second call does not pay again for rungs the first one found refused.
+/// What one request has learned about the model, shared by all its calls:
+/// the request shape it accepts (seeded from `ai_config.verified_mode`) and
+/// the output cap that works, so later calls do not pay again for rungs or
+/// caps an earlier call found refused.
 #[derive(Debug, Default)]
-pub struct ModeMemory(Mutex<Option<OutputMode>>);
+pub struct ModeMemory {
+    mode: Mutex<Option<OutputMode>>,
+    /// Raised after a cut-off answer: later calls start at least this high.
+    cap_floor: AtomicU32,
+    /// The model's limit, learned from a refused cap; 0 = none known.
+    cap_ceiling: AtomicU32,
+}
 
 impl ModeMemory {
     pub fn new(mode: Option<OutputMode>) -> Self {
-        Self(Mutex::new(mode))
+        Self {
+            mode: Mutex::new(mode),
+            ..Self::default()
+        }
     }
 
     pub fn get(&self) -> Option<OutputMode> {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        *self.mode.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn set(&self, mode: OutputMode) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(mode);
+        *self.mode.lock().unwrap_or_else(PoisonError::into_inner) = Some(mode);
+    }
+
+    fn ceiling(&self) -> u32 {
+        match self.cap_ceiling.load(Ordering::Relaxed) {
+            0 => GENERATE_MAX_TOKENS_CAP,
+            limit => limit,
+        }
+    }
+
+    /// The cap to send for a call that would like `wanted`.
+    fn cap_for(&self, wanted: u32) -> u32 {
+        wanted
+            .max(self.cap_floor.load(Ordering::Relaxed))
+            .min(self.ceiling())
+    }
+
+    fn raise_floor(&self, cap: u32) {
+        self.cap_floor.fetch_max(cap, Ordering::Relaxed);
+    }
+
+    fn learn_ceiling(&self, limit: u32) {
+        let current = self.cap_ceiling.load(Ordering::Relaxed);
+        if current == 0 || limit < current {
+            self.cap_ceiling.store(limit, Ordering::Relaxed);
+        }
     }
 }
 
@@ -106,9 +150,37 @@ impl RetryPace {
 pub enum CallFailure {
     /// The answer did not match the schema, also after one more try.
     InvalidOutput,
+    /// The answer kept stopping at the output cap, also at the ceiling.
+    Truncated,
+    /// Every try of a call ran out of `AI_TIMEOUT_SECONDS`.
+    Timeout,
     /// The provider refused or stayed unreachable. `Some` names a
     /// configuration problem the super admin has to fix.
     Provider(Option<ConnectionFailure>),
+}
+
+impl CallFailure {
+    /// Which failure explains a request best when several batches failed:
+    /// configuration first, then the provider, then cut-off answers.
+    const fn weight(self) -> u8 {
+        match self {
+            Self::Provider(Some(_)) => 4,
+            Self::Provider(None) => 3,
+            Self::Timeout => 2,
+            Self::Truncated => 1,
+            Self::InvalidOutput => 0,
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::InvalidOutput => "invalid_output",
+            Self::Truncated => "truncated",
+            Self::Timeout => "timeout",
+            Self::Provider(Some(_)) => "config",
+            Self::Provider(None) => "provider",
+        }
+    }
 }
 
 /// Settings shared by both calls of one request.
@@ -151,22 +223,19 @@ fn mismatch_shape(text: &str, schema: &Value) -> &'static str {
     "value"
 }
 
-/// Calls the provider until the answer parses, within the retry limits:
-/// transient failures up to [`TRANSIENT_RETRIES`] more times, a schema
-/// mismatch [`SCHEMA_RETRIES`] more time, anything else not at all.
-async fn call_structured<P, T>(
+/// One provider call with the transient retries of the "Coba ulang" table.
+/// Remembers the shape and the cap the provider settled on.
+async fn call_provider<P>(
     provider: &P,
     request: &GenerateRequest<'_>,
-    parse: impl Fn(&str) -> Result<T, SchemaMismatch>,
     meter: &UsageMeter,
     pace: RetryPace,
     memory: &ModeMemory,
-) -> Result<T, CallFailure>
+) -> Result<GenerateOutput, CallFailure>
 where
     P: AiProvider + Sync,
 {
     let mut transient_retries = 0;
-    let mut schema_retries = 0;
     loop {
         let attempt = GenerateRequest {
             mode: memory.get(),
@@ -176,27 +245,10 @@ where
             Ok(output) => {
                 meter.add(output.usage);
                 memory.set(output.mode);
-                match parse(&output.text) {
-                    Ok(value) => return Ok(value),
-                    Err(SchemaMismatch) => {
-                        let retry = schema_retries < SCHEMA_RETRIES;
-                        // Fixed labels and counts only, never the answer itself.
-                        tracing::warn!(
-                            schema = request.schema_name,
-                            shape = mismatch_shape(&output.text, request.schema),
-                            truncated = output.truncated,
-                            output_tokens = output.usage.output_tokens,
-                            max_tokens = request.max_tokens,
-                            mode = output.mode.as_str(),
-                            retry,
-                            "jawaban provider AI tidak cocok skema"
-                        );
-                        if !retry {
-                            return Err(CallFailure::InvalidOutput);
-                        }
-                        schema_retries += 1;
-                    }
+                if output.max_tokens > 0 && output.max_tokens < attempt.max_tokens {
+                    memory.learn_ceiling(output.max_tokens);
                 }
+                return Ok(output);
             }
             Err(GenerateError::Transient { retry_after })
                 if transient_retries < TRANSIENT_RETRIES =>
@@ -204,6 +256,11 @@ where
                 transient_retries += 1;
                 tokio::time::sleep(pace.delay(transient_retries, retry_after)).await;
             }
+            Err(GenerateError::TimedOut) if transient_retries < TRANSIENT_RETRIES => {
+                transient_retries += 1;
+                tokio::time::sleep(pace.delay(transient_retries, None)).await;
+            }
+            Err(GenerateError::TimedOut) => return Err(CallFailure::Timeout),
             Err(GenerateError::Transient { .. } | GenerateError::Rejected) => {
                 return Err(CallFailure::Provider(None));
             }
@@ -214,7 +271,9 @@ where
     }
 }
 
-/// Call 1: is the topic material of this grade and subject (FR-91)?
+/// Call 1: is the topic material of this grade and subject (FR-91)? A
+/// cut-off answer is asked again with a doubled cap; an answer that does not
+/// parse once more.
 pub async fn check_relevance<P: AiProvider + Sync>(
     provider: &P,
     params: &GenerateParams,
@@ -223,57 +282,229 @@ pub async fn check_relevance<P: AiProvider + Sync>(
 ) -> Result<RelevanceOutput, CallFailure> {
     let prompt = relevance_prompt(params);
     let schema = relevance_schema();
-    let request = GenerateRequest {
-        model: settings.model,
-        prompt: &prompt,
-        schema_name: RELEVANCE_SCHEMA_NAME,
-        schema: &schema,
-        max_tokens: RELEVANCE_MAX_TOKENS,
-        timeout: settings.call_timeout,
-        mode: None,
-    };
-    call_structured(
-        provider,
-        &request,
-        parse_relevance,
-        meter,
-        settings.pace,
-        settings.mode,
-    )
-    .await
+    let memory = settings.mode;
+    let mut cap = RELEVANCE_MAX_TOKENS.min(memory.ceiling());
+    let mut schema_retries = 0;
+    loop {
+        let request = GenerateRequest {
+            model: settings.model,
+            prompt: &prompt,
+            schema_name: RELEVANCE_SCHEMA_NAME,
+            schema: &schema,
+            max_tokens: cap,
+            timeout: settings.call_timeout,
+            mode: None,
+        };
+        let output = call_provider(provider, &request, meter, settings.pace, memory).await?;
+        cap = cap.min(memory.ceiling());
+        if let Ok(relevance) = parse_relevance(&output.text) {
+            return Ok(relevance);
+        }
+        let next_cap = escalated_cap(cap).min(memory.ceiling());
+        let grow = output.truncated && next_cap > cap;
+        let retry = grow || schema_retries < SCHEMA_RETRIES;
+        tracing::warn!(
+            schema = RELEVANCE_SCHEMA_NAME,
+            shape = mismatch_shape(&output.text, &schema),
+            truncated = output.truncated,
+            output_tokens = output.usage.output_tokens,
+            max_tokens = cap,
+            next_max_tokens = grow.then_some(next_cap),
+            mode = output.mode.as_str(),
+            retry,
+            "jawaban cek topik tidak cocok skema"
+        );
+        if grow {
+            cap = next_cap;
+        } else if retry {
+            schema_retries += 1;
+        } else if output.truncated {
+            return Err(CallFailure::Truncated);
+        } else {
+            return Err(CallFailure::InvalidOutput);
+        }
+    }
 }
 
-/// Call 2: the questions, as `soal-pg-v2`. The caller still runs
-/// `check_drafts` on the result.
+/// What one batch call produced.
+type BatchResult = Result<DraftCheck, CallFailure>;
+
+/// One batch of `count` questions. Returns the checked drafts, possibly
+/// fewer than asked or none (every question dropped: the reasons are in the
+/// check); an error only when not a single question could be read.
+async fn generate_batch<P: AiProvider + Sync>(
+    provider: &P,
+    params: &GenerateParams,
+    count: u32,
+    settings: CallSettings<'_>,
+    meter: &UsageMeter,
+) -> BatchResult {
+    let batch = GenerateParams {
+        question_count: i16::try_from(count).unwrap_or(i16::MAX),
+        ..params.clone()
+    };
+    let option_count = usize::try_from(params.option_count).unwrap_or(0);
+    let wanted = usize::try_from(count).unwrap_or(0);
+    let prompt = generate_prompt(&batch);
+    let schema = generate_schema(params.option_count);
+    let memory = settings.mode;
+    let mut cap = memory.cap_for(generate_max_tokens(
+        count,
+        u32::try_from(params.option_count).unwrap_or(0),
+    ));
+    let mut schema_retries = 0;
+    // Questions dropped by an earlier answer of this batch stay counted.
+    let mut dropped = DraftCheck::default();
+    loop {
+        let request = GenerateRequest {
+            model: settings.model,
+            prompt: &prompt,
+            schema_name: GENERATE_SCHEMA_NAME,
+            schema: &schema,
+            max_tokens: cap,
+            timeout: settings.call_timeout,
+            mode: None,
+        };
+        let output = call_provider(provider, &request, meter, settings.pace, memory).await?;
+        cap = cap.min(memory.ceiling());
+        let parsed = parse_questions(&output.text);
+        let mut check = check_drafts(
+            &AiQuestionSet {
+                questions: parsed.questions,
+            },
+            option_count,
+            wanted,
+        );
+        check.discarded += parsed.malformed;
+        check.reasons.extend(std::iter::repeat_n(
+            DiscardReason::Malformed,
+            parsed.malformed,
+        ));
+        let next_cap = escalated_cap(cap).min(memory.ceiling());
+        if output.truncated {
+            // Later calls of this request start higher.
+            memory.raise_floor(next_cap);
+        }
+        let read_any = !check.drafts.is_empty() || check.discarded > 0;
+        if read_any {
+            if output.truncated || check.discarded > 0 || check.drafts.len() < wanted {
+                tracing::info!(
+                    schema = GENERATE_SCHEMA_NAME,
+                    requested = count,
+                    produced = check.drafts.len(),
+                    discarded = check.discarded,
+                    reasons = ?check.reason_counts(),
+                    truncated = output.truncated,
+                    salvaged = parsed.salvaged,
+                    output_tokens = output.usage.output_tokens,
+                    max_tokens = cap,
+                    mode = output.mode.as_str(),
+                    "batch soal AI tidak lengkap"
+                );
+            }
+            dropped.merge(check, wanted);
+            // Questions that were read but all dropped are asked once more.
+            if dropped.drafts.is_empty() && schema_retries < SCHEMA_RETRIES {
+                schema_retries += 1;
+                continue;
+            }
+            return Ok(dropped);
+        }
+        let grow = output.truncated && next_cap > cap;
+        let retry = grow || schema_retries < SCHEMA_RETRIES;
+        // Fixed labels and counts only, never the answer itself.
+        tracing::warn!(
+            schema = GENERATE_SCHEMA_NAME,
+            shape = mismatch_shape(&output.text, &schema),
+            read_any,
+            truncated = output.truncated,
+            output_tokens = output.usage.output_tokens,
+            max_tokens = cap,
+            next_max_tokens = grow.then_some(next_cap),
+            mode = output.mode.as_str(),
+            retry,
+            "jawaban provider AI tidak cocok skema"
+        );
+        if grow {
+            cap = next_cap;
+        } else if retry {
+            schema_retries += 1;
+        } else if dropped.discarded > 0 {
+            // An earlier answer of this batch was read: its reasons count.
+            return Ok(dropped);
+        } else if output.truncated {
+            return Err(CallFailure::Truncated);
+        } else {
+            return Err(CallFailure::InvalidOutput);
+        }
+    }
+}
+
+/// Call 2: the questions, as `soal-pg-v2`, already through `check_drafts`
+/// and without twins. Succeeds with at least one draft; fails only when not
+/// one question passed after every batch and the top-up round.
 pub async fn generate_questions<P: AiProvider + Sync>(
     provider: &P,
     params: &GenerateParams,
     settings: CallSettings<'_>,
     meter: &UsageMeter,
-) -> Result<AiQuestionSet, CallFailure> {
-    let prompt = generate_prompt(params);
-    let schema = generate_schema(params.option_count);
-    let request = GenerateRequest {
-        model: settings.model,
-        prompt: &prompt,
-        schema_name: GENERATE_SCHEMA_NAME,
-        schema: &schema,
-        max_tokens: generate_max_tokens(
-            u32::try_from(params.question_count).unwrap_or(0),
-            u32::try_from(params.option_count).unwrap_or(0),
-        ),
-        timeout: settings.call_timeout,
-        mode: None,
-    };
-    call_structured(
-        provider,
-        &request,
-        parse_questions,
-        meter,
-        settings.pace,
-        settings.mode,
-    )
-    .await
+) -> Result<DraftCheck, CallFailure> {
+    let requested = u32::try_from(params.question_count).unwrap_or(0);
+    let limit = usize::try_from(requested).unwrap_or(0);
+    let mut check = DraftCheck::default();
+    let mut failures: Vec<CallFailure> = Vec::new();
+    let mut calls = 0usize;
+    for round in 0..=TOP_UP_ROUNDS {
+        let missing = requested.saturating_sub(u32::try_from(check.drafts.len()).unwrap_or(0));
+        if missing == 0 {
+            break;
+        }
+        // A provider that refused, stayed unreachable or slow, or needs its
+        // configuration fixed is not asked again: only answers that were too
+        // short, cut off, or did not parse get a top-up.
+        if failures
+            .iter()
+            .any(|failure| matches!(failure, CallFailure::Provider(_) | CallFailure::Timeout))
+        {
+            break;
+        }
+        let sizes = batch_sizes(missing);
+        calls += sizes.len();
+        let results: Vec<BatchResult> = stream::iter(sizes)
+            .map(|count| generate_batch(provider, params, count, settings, meter))
+            .buffered(BATCH_CONCURRENCY)
+            .collect()
+            .await;
+        for result in results {
+            match result {
+                Ok(batch) => check.merge(batch, limit),
+                Err(failure) => failures.push(failure),
+            }
+        }
+        if round > 0 || check.drafts.len() < limit {
+            tracing::info!(
+                round,
+                requested,
+                produced = check.drafts.len(),
+                "putaran generate soal AI selesai"
+            );
+        }
+    }
+    let worst = failures.iter().copied().max_by_key(|f| f.weight());
+    tracing::info!(
+        requested,
+        produced = check.drafts.len(),
+        discarded = check.discarded,
+        reasons = ?check.reason_counts(),
+        calls,
+        failed_calls = failures.len(),
+        worst_failure = worst.map(CallFailure::label),
+        "generate soal AI selesai"
+    );
+    if check.drafts.is_empty() {
+        return Err(worst.unwrap_or(CallFailure::InvalidOutput));
+    }
+    Ok(check)
 }
 
 #[cfg(test)]
@@ -365,7 +596,76 @@ mod tests {
             },
             truncated: false,
             mode: OutputMode::FakeStructured,
+            max_tokens: 0,
         })
+    }
+
+    fn cut_off(text: &str) -> Result<GenerateOutput, GenerateError> {
+        Ok(GenerateOutput {
+            truncated: true,
+            ..answer(text, 10, 10).expect("ok")
+        })
+    }
+
+    /// Answers every generate call with as many distinct questions as the
+    /// prompt asks for, at most `per_answer`; numbers never repeat.
+    struct Counting {
+        next: AtomicU32,
+        per_answer: usize,
+        calls: Mutex<Vec<(usize, u32)>>,
+    }
+
+    impl Counting {
+        fn new(per_answer: usize) -> Self {
+            Self {
+                next: AtomicU32::new(1),
+                per_answer,
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl AiProvider for Counting {
+        async fn list_models(&self) -> ProviderResult<Option<Vec<String>>> {
+            Ok(None)
+        }
+
+        async fn probe(&self, _model: &str) -> ProviderResult<OutputMode> {
+            Ok(OutputMode::FakeStructured)
+        }
+
+        async fn generate(
+            &self,
+            request: &GenerateRequest<'_>,
+        ) -> Result<GenerateOutput, GenerateError> {
+            let asked = request
+                .prompt
+                .split_whitespace()
+                .find_map(|word| word.parse::<usize>().ok())
+                .unwrap_or(1);
+            self.calls
+                .lock()
+                .expect("lock")
+                .push((asked, request.max_tokens));
+            let n = asked.min(self.per_answer);
+            let first = self
+                .next
+                .fetch_add(u32::try_from(n).expect("n"), Ordering::Relaxed);
+            let questions: Vec<Value> = (first..first + u32::try_from(n).expect("n"))
+                .map(|i| {
+                    serde_json::json!({
+                        "text": format!("Soal {i}"),
+                        "options": ["a", "b", "c"],
+                        "answer_index": 0
+                    })
+                })
+                .collect();
+            answer(
+                &serde_json::json!({ "questions": questions }).to_string(),
+                1,
+                1,
+            )
+        }
     }
 
     #[test]
@@ -390,8 +690,7 @@ mod tests {
         }
     }
 
-    const QUESTIONS: &str =
-        r#"{"questions":[{"text":"Soal","options":["a","b","c"],"answer_index":1}]}"#;
+    const QUESTIONS: &str = r#"{"questions":[{"text":"Soal","options":["a","b","c"],"answer_index":1},{"text":"Soal lain","options":["a","b","c"],"answer_index":0}]}"#;
     const RELEVANT: &str = r#"{"verdict":"relevant","reason":"Sesuai","suggestions":[]}"#;
     const TRANSIENT: Result<GenerateOutput, GenerateError> =
         Err(GenerateError::Transient { retry_after: None });
@@ -403,7 +702,7 @@ mod tests {
         let set = generate_questions(&provider, &params(), settings(), &meter)
             .await
             .expect("valid");
-        assert_eq!(set.questions.len(), 1);
+        assert_eq!(set.drafts.len(), 2);
         assert_eq!(provider.calls(), 1);
         assert_eq!(
             meter.total(),
@@ -461,14 +760,138 @@ mod tests {
             }
         );
 
+        // Two answers with nothing in them, then the top-up round asks
+        // once more (again twice) before giving up.
         let provider = Scripted::new(vec![
             answer("bukan json", 1, 1),
             answer(r#"{"questions":[]}"#, 1, 1),
+            answer("lagi bukan json", 1, 1),
+            answer("[]", 1, 1),
             answer(QUESTIONS, 1, 1),
         ]);
         let result = generate_questions(&provider, &params(), settings(), &meter).await;
         assert_eq!(result, Err(CallFailure::InvalidOutput));
-        assert_eq!(provider.calls(), 2);
+        assert_eq!(provider.calls(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_cut_off_answer_gets_a_larger_cap_without_using_the_schema_retry() {
+        let provider = Scripted::new(vec![
+            cut_off(""),
+            cut_off(r#"{"questions":[{"text":"te"#),
+            answer(QUESTIONS, 1, 1),
+        ]);
+        let meter = UsageMeter::default();
+        let set = generate_questions(&provider, &params(), settings(), &meter)
+            .await
+            .expect("valid");
+        assert_eq!(set.drafts.len(), 2);
+        let caps: Vec<u32> = provider
+            .seen
+            .lock()
+            .expect("lock")
+            .iter()
+            .map(|s| s.2)
+            .collect();
+        let start = generate_max_tokens(2, 3);
+        assert_eq!(caps, [start, start * 2, start * 4]);
+    }
+
+    #[tokio::test]
+    async fn an_answer_cut_off_at_the_ceiling_fails_as_truncated() {
+        let memory = ModeMemory::default();
+        memory.raise_floor(GENERATE_MAX_TOKENS_CAP);
+        let settings = CallSettings {
+            mode: &memory,
+            ..settings()
+        };
+        // The schema retry and the top-up round each try once more.
+        let provider = Scripted::new(vec![cut_off(""), cut_off(""), cut_off(""), cut_off("")]);
+        let result =
+            generate_questions(&provider, &params(), settings, &UsageMeter::default()).await;
+        assert_eq!(result, Err(CallFailure::Truncated));
+        assert_eq!(provider.calls(), 4);
+    }
+
+    #[tokio::test]
+    async fn salvaged_questions_count_and_the_rest_comes_from_a_top_up() {
+        let salvage = r#"{"questions":[{"text":"Soal satu","options":["a","b","c"],"answer_index":0},{"text":"Soal du"#;
+        let second =
+            r#"{"questions":[{"text":"Soal dua","options":["a","b","c"],"answer_index":2}]}"#;
+        let provider = Scripted::new(vec![cut_off(salvage), answer(second, 1, 1)]);
+        let settings = settings();
+        let set = generate_questions(&provider, &params(), settings, &UsageMeter::default())
+            .await
+            .expect("valid");
+        let bodies: Vec<&str> = set.drafts.iter().map(|d| d.body.as_str()).collect();
+        assert_eq!(bodies, ["Soal satu", "Soal dua"]);
+        // The top-up started from the raised cap.
+        let caps: Vec<u32> = provider
+            .seen
+            .lock()
+            .expect("lock")
+            .iter()
+            .map(|s| s.2)
+            .collect();
+        assert_eq!(caps[1], generate_max_tokens(2, 3) * 2);
+        assert!(
+            provider.seen.lock().expect("lock")[1]
+                .1
+                .starts_with("Buat 1 soal")
+        );
+    }
+
+    #[tokio::test]
+    async fn fewer_questions_than_asked_is_still_a_success() {
+        let provider = Counting::new(3);
+        let request = GenerateParams {
+            question_count: 12,
+            ..params()
+        };
+        let set = generate_questions(&provider, &request, settings(), &UsageMeter::default())
+            .await
+            .expect("valid");
+        // Batches of 5, 5, 2 answered 3, 3, 2; the top-up asks for 4 in one
+        // batch and gets 3.
+        assert_eq!(set.drafts.len(), 11);
+        let asked: Vec<usize> = provider
+            .calls
+            .lock()
+            .expect("lock")
+            .iter()
+            .map(|c| c.0)
+            .collect();
+        assert_eq!(asked, [5, 5, 2, 4]);
+    }
+
+    #[tokio::test]
+    async fn large_requests_are_split_into_batches_without_twins() {
+        let provider = Counting::new(50);
+        let request = GenerateParams {
+            question_count: 23,
+            ..params()
+        };
+        let set = generate_questions(&provider, &request, settings(), &UsageMeter::default())
+            .await
+            .expect("valid");
+        assert_eq!(set.drafts.len(), 23);
+        let calls = provider.calls.lock().expect("lock").clone();
+        assert_eq!(
+            calls.iter().map(|c| c.0).collect::<Vec<_>>(),
+            [5, 5, 5, 5, 3]
+        );
+        assert!(calls.iter().all(|c| c.1 <= generate_max_tokens(5, 3)));
+    }
+
+    #[tokio::test]
+    async fn a_learned_model_limit_caps_later_calls() {
+        let memory = ModeMemory::default();
+        memory.learn_ceiling(2_000);
+        assert_eq!(memory.cap_for(generate_max_tokens(5, 4)), 2_000);
+        memory.raise_floor(30_000);
+        assert_eq!(memory.cap_for(1_000), 2_000);
+        memory.learn_ceiling(8_000);
+        assert_eq!(memory.ceiling(), 2_000);
     }
 
     #[tokio::test]

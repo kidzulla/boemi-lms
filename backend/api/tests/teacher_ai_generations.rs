@@ -9,7 +9,10 @@ use axum::{
     Router,
     http::{Method, StatusCode},
 };
-use boemi_domain::{ai::generation::THINKING_HEADROOM_TOKENS, auth::Role};
+use boemi_domain::{
+    ai::generation::{GENERATE_MAX_TOKENS_CAP, RELEVANCE_MAX_TOKENS, generate_max_tokens},
+    auth::Role,
+};
 use boemi_test_support::{
     AI_SECRET_KEY, DEFAULT_PASSWORD, TeacherFixture, TestApp, TestRequest, TestResponse,
     UserBuilder,
@@ -443,11 +446,8 @@ async fn provider_only_receives_the_question_parameters() {
     }
     let first: Value = serde_json::from_str(&seen[0].body).unwrap();
     let second: Value = serde_json::from_str(&seen[1].body).unwrap();
-    assert_eq!(first["max_tokens"], 400 + THINKING_HEADROOM_TOKENS);
-    assert_eq!(
-        second["max_tokens"],
-        300 + THINKING_HEADROOM_TOKENS + 3 * (120 + 30 * 4)
-    );
+    assert_eq!(first["max_tokens"], RELEVANCE_MAX_TOKENS);
+    assert_eq!(second["max_tokens"], generate_max_tokens(3, 4));
     // Counts and lengths are not part of structured output; the server
     // enforces them when it validates the answer.
     let options = &second["output_config"]["format"]["schema"]["properties"]["questions"]["items"]
@@ -706,39 +706,46 @@ async fn answers_outside_the_schema_are_retried_once_then_fail() {
         .await;
     assert_eq!(done["status"], "succeeded", "{done}");
 
-    for (name, first, second) in [
-        (
-            "bukan JSON",
-            Reply::text("Maaf."),
-            Reply::text("Tetap bukan JSON."),
-        ),
-        (
-            "field kurang",
-            Reply::tool(missing_field.clone(), 10, 10),
-            Reply::tool(missing_field, 10, 10),
-        ),
-        (
-            "field tambahan",
-            Reply::tool(extra_field.clone(), 10, 10),
-            Reply::tool(extra_field, 10, 10),
-        ),
+    // Unusable answers: one schema retry, then one top-up round with its own
+    // retry, then the request fails (temuan 2026-12-09, 3.4).
+    for (name, bad) in [
+        ("bukan JSON", Reply::text("Maaf.")),
+        ("field kurang", Reply::tool(missing_field, 10, 10)),
     ] {
         ctx.fake.forget_seen();
         let failed = ctx
             .run(vec![
                 relevance("relevant"),
-                first,
-                second,
+                bad.clone(),
+                bad.clone(),
+                bad.clone(),
+                bad,
                 three_questions(),
             ])
             .await;
         assert_eq!(failed["status"], "failed", "{name}: {failed}");
         assert_eq!(failed["error_code"], "invalid_output", "{name}");
-        assert_eq!(ctx.fake.hits(), 3, "{name}: satu coba ulang saja");
+        assert_eq!(
+            ctx.fake.hits(),
+            5,
+            "{name}: dua putaran, masing-masing satu coba ulang"
+        );
         ctx.fake.reset();
     }
-    // Only the first request used quota.
-    assert_eq!(ctx.status().await["remaining_today"], 49);
+    // A field the schema does not name is ignored, not a reason to fail
+    // (temuan 2026-12-09, F).
+    ctx.fake.forget_seen();
+    let done = ctx
+        .run(vec![
+            relevance("relevant"),
+            Reply::tool(extra_field, 10, 10),
+        ])
+        .await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    assert_eq!(done["produced_count"], 1);
+    ctx.fake.reset();
+    // Only the successful requests used quota.
+    assert_eq!(ctx.status().await["remaining_today"], 48);
 }
 
 #[tokio::test]
@@ -796,13 +803,118 @@ async fn questions_breaking_a_rule_are_discarded_one_by_one() {
     assert_eq!(ctx.status().await["remaining_today"], 47);
 }
 
+/// An Anthropic answer that stopped at the output cap (`stop_reason:
+/// max_tokens`), with `text` as far as it got.
+fn cut_off(text: &str) -> Reply {
+    Reply::ok(json!({
+        "content": [{ "type": "text", "text": text }],
+        "stop_reason": "max_tokens",
+        "usage": { "input_tokens": 10, "output_tokens": 4700 },
+    }))
+}
+
+/// Temuan 2026-12-09 (production): 10 hard questions stopped at the cap twice
+/// and the request failed `invalid_output`. Now a cut-off answer is asked
+/// again with a doubled cap, and complete questions before the cut count.
+#[tokio::test]
+async fn cut_off_answers_get_a_larger_cap_and_keep_complete_questions() {
+    let ctx = Ctx::connected().await;
+    let salvaged = format!(
+        r#"{{"questions":[{},{},{{"text":"Soal terpo"#,
+        question(1, 4, 0),
+        question(2, 4, 1)
+    );
+    let done = ctx
+        .run(vec![
+            relevance("relevant"),
+            cut_off(""),
+            cut_off(&salvaged),
+            questions(vec![question(3, 4, 2)]),
+        ])
+        .await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    assert_eq!(done["produced_count"], 3);
+    let bodies = message_bodies(&ctx.fake);
+    let caps: Vec<u64> = bodies[1..]
+        .iter()
+        .map(|b| b["max_tokens"].as_u64().unwrap())
+        .collect();
+    let start = u64::from(generate_max_tokens(3, 4));
+    // Doubled after each cut; the top-up for the last question starts from
+    // the raised cap.
+    assert_eq!(caps, [start, start * 2, start * 4]);
+}
+
+#[tokio::test]
+async fn answers_cut_off_at_the_ceiling_fail_as_output_truncated() {
+    let ctx = Ctx::connected().await;
+    // Every answer stops at the cap without a complete question.
+    let mut replies = vec![relevance("relevant")];
+    replies.extend((0..12).map(|_| cut_off(r#"{"questions":[{"text":"So"#)));
+    let failed = ctx.run(replies).await;
+    assert_eq!(failed["status"], "failed", "{failed}");
+    assert_eq!(failed["error_code"], "output_truncated");
+    let caps: Vec<u64> = message_bodies(&ctx.fake)[1..]
+        .iter()
+        .map(|b| b["max_tokens"].as_u64().unwrap())
+        .collect();
+    assert_eq!(
+        caps.last().copied(),
+        Some(u64::from(GENERATE_MAX_TOKENS_CAP))
+    );
+    assert_eq!(ctx.status().await["remaining_today"], 50);
+}
+
+/// Temuan 2026-12-09, D: a cap over the model's limit is answered with the
+/// limit, on the same request shape; the remembered shape is unchanged.
+#[tokio::test]
+async fn a_cap_over_the_model_limit_is_lowered_on_the_same_shape() {
+    let ctx = Ctx::connected().await;
+    let done = ctx
+        .run(vec![
+            relevance("relevant"),
+            Reply::error(
+                400,
+                "invalid_request_error",
+                "max_tokens: 9100 > 4096, which is the maximum allowed number of output tokens for model-a",
+            ),
+            three_questions(),
+        ])
+        .await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    let bodies = message_bodies(&ctx.fake);
+    assert_eq!(bodies.len(), 3);
+    assert_eq!(bodies[2]["max_tokens"], 4096);
+    assert!(bodies[2].get("output_config").is_some(), "bentuk yang sama");
+    assert_eq!(
+        verified_mode(&ctx.app).await.as_deref(),
+        Some("anthropic.structured")
+    );
+}
+
+/// Temuan 2026-12-09, I: a 200 carrying an error is retried like the
+/// provider error it is, not read as an empty answer.
+#[tokio::test]
+async fn an_error_inside_a_success_answer_is_retried() {
+    let ctx = Ctx::connected().await;
+    let done = ctx
+        .run(vec![
+            relevance("relevant"),
+            Reply::ok(json!({ "error": { "type": "overloaded_error", "message": "Overloaded" } })),
+            three_questions(),
+        ])
+        .await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    assert_eq!(done["produced_count"], 3);
+}
+
 #[tokio::test]
 async fn slow_provider_ends_as_timeout_without_using_quota() {
     let ctx = Ctx::with_config(|config| config.ai_timeout_seconds = 1).await;
     ctx.connect(json!({})).await;
-    let failed = ctx
-        .run(vec![relevance("relevant").delayed(Duration::from_secs(4))])
-        .await;
+    // Every try of the call runs out of its own budget.
+    ctx.fake.set(|b| b.delay = Duration::from_secs(4));
+    let failed = ctx.run(vec![relevance("relevant")]).await;
     assert_eq!(failed["status"], "failed", "{failed}");
     assert_eq!(failed["error_code"], "timeout");
     let status = ctx.status().await;
@@ -1281,9 +1393,13 @@ async fn school_limit_caps_the_request_size_in_both_directions() {
     ctx.connect(json!({ "max_questions_per_request": 50 }))
         .await;
     body["question_count"] = json!(31);
+    // Asked in batches of 5: seven answers of five distinct questions.
     ctx.fake.push(relevance("relevant"));
-    ctx.fake
-        .push(questions((1..=31).map(|n| question(n, 4, 0)).collect()));
+    for batch in 0..7 {
+        ctx.fake.push(questions(
+            (1..=5).map(|n| question(batch * 5 + n, 4, 0)).collect(),
+        ));
+    }
     let res = ctx.start(body.clone()).await;
     assert_eq!(res.status, StatusCode::ACCEPTED, "{:?}", res.json);
     let id = res.json.unwrap()["id"].as_str().unwrap().to_owned();
@@ -1420,7 +1536,7 @@ async fn running_row_without_a_task_is_failed_instead_of_blocking_the_teacher() 
     // than any run may take.
     let stuck = ctx.insert_generation("generating", 0, None).await;
     sqlx::query(
-        "UPDATE ai_generations SET created_at = now() - interval '10 minutes' WHERE id = $1",
+        "UPDATE ai_generations SET created_at = now() - interval '30 minutes' WHERE id = $1",
     )
     .bind(stuck)
     .execute(ctx.app.pool())

@@ -111,7 +111,10 @@ describe("aturan Buat soal dengan AI", () => {
   });
 
   it("membedakan pesan waktu habis, format salah, dan gagal umum", () => {
-    expect(failureMessage("timeout")).toContain("tidak menjawab dalam 2 menit");
+    expect(failureMessage("timeout")).toContain("Kurangi jumlah soal");
+    expect(failureMessage("output_truncated")).toContain("terlalu banyak untuk sekali buat");
+    expect(failureMessage("invalid_output")).not.toContain("mengganti model");
+    expect(failureRetryable("output_truncated")).toBe(true);
     expect(failureMessage("invalid_output")).toContain("belum sesuai format");
     expect(failureMessage("provider_error")).toContain("Soal belum berhasil dibuat");
     expect(failureMessage("interrupted")).toBe(failureMessage(null));

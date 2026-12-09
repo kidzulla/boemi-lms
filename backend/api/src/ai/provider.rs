@@ -18,11 +18,15 @@
 //! `error.message` reach the log, with the API key and anything shaped like
 //! a key masked (`docs/TRD.md` 7); the raw body is never logged.
 
-use std::{future::Future, time::Duration};
+use std::{
+    future::Future,
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
+};
 
 use boemi_domain::ai::{
     ConnectionFailure, Provider,
-    generation::{FailureClass, classify_failure},
+    generation::{FailureClass, MIN_TOKEN_CAP, classify_failure},
 };
 use reqwest::{Client, RequestBuilder, StatusCode, header::RETRY_AFTER};
 use serde_json::{Value, json};
@@ -217,6 +221,9 @@ pub struct GenerateOutput {
     pub truncated: bool,
     /// The request shape that produced this answer.
     pub mode: OutputMode,
+    /// The output cap actually sent. Lower than asked when the provider said
+    /// the cap was over the model's limit (temuan 2026-12-09, D).
+    pub max_tokens: u32,
 }
 
 /// Why a generate call produced no answer. Carries no provider text.
@@ -224,6 +231,10 @@ pub struct GenerateOutput {
 pub enum GenerateError {
     /// Worth another try (`docs/TRD.md` 6.14, Coba ulang).
     Transient { retry_after: Option<Duration> },
+    /// The call ran out of its own time budget (`AI_TIMEOUT_SECONDS`).
+    /// Retried like a transient failure; when every try timed out the
+    /// request ends as `timeout`.
+    TimedOut,
     /// Key, balance, model, or a model that refuses every request shape:
     /// the configuration needs the super admin.
     Permanent(ConnectionFailure),
@@ -253,8 +264,13 @@ async fn send_raw(request: RequestBuilder) -> Result<RawAnswer, reqwest::Error> 
 /// A transport failure of a generate call (including its own timeout) is
 /// transient.
 fn transient(err: reqwest::Error) -> GenerateError {
+    let timed_out = err.is_timeout();
     transport_failure(err);
-    GenerateError::Transient { retry_after: None }
+    if timed_out {
+        GenerateError::TimedOut
+    } else {
+        GenerateError::Transient { retry_after: None }
+    }
 }
 
 /// `error.type` (or `code` / `status`) and `error.message` of a provider
@@ -352,12 +368,71 @@ fn generate_class(
     }
 }
 
-/// `true` for a `400` that names no known cause: the request shape may be
-/// what the model refuses, so the ladder steps down.
-fn shape_refused(answer: &RawAnswer) -> bool {
+/// Words of an error that is about the output token cap.
+const TOKEN_CAP_FIELDS: [&str; 5] = [
+    "max_tokens",
+    "max_completion_tokens",
+    "max_output_tokens",
+    "maxoutputtokens",
+    "output tokens",
+];
+
+/// Words saying a parameter is not understood at all, as opposed to a value
+/// that is too large.
+const UNSUPPORTED_PARAMETER: [&str; 5] = [
+    "unsupported",
+    "not supported",
+    "unrecognized",
+    "unknown parameter",
+    "instead",
+];
+
+/// A refusal of the output cap as too large for the model: the cap to try
+/// next on the same rung, or `None` when the refusal is about something
+/// else. The limit named in the message is used when there is one below the
+/// current cap; otherwise the cap is halved (temuan 2026-12-09, 3.1).
+fn lowered_cap(answer: &RawAnswer, current: u32) -> Option<u32> {
+    let (status, _, body) = answer;
+    if !matches!(status.as_u16(), 400 | 422) {
+        return None;
+    }
+    let text = error_text(body);
+    let about_cap = TOKEN_CAP_FIELDS.iter().any(|field| text.contains(field));
+    if !about_cap || UNSUPPORTED_PARAMETER.iter().any(|word| text.contains(word)) {
+        return None;
+    }
+    let named = text
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|digits| digits.parse::<u32>().ok())
+        .filter(|n| (MIN_TOKEN_CAP..current).contains(n))
+        .max();
+    let next = named.unwrap_or(current / 2);
+    (next >= MIN_TOKEN_CAP && next < current).then_some(next)
+}
+
+/// A prompt over the model's context window: no other shape or cap helps.
+fn prompt_too_long(answer: &RawAnswer) -> bool {
+    let text = error_text(&answer.2);
+    [
+        "prompt is too long",
+        "context length",
+        "context window",
+        "too many tokens",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
+}
+
+/// `true` for a `400` or `422` that names no known cause: the request shape
+/// may be what the model refuses, so the ladder steps down. A cap that is
+/// too large and a prompt that is too long are recognised first and never
+/// step down (temuan 2026-12-09, D and E).
+fn shape_refused(answer: &RawAnswer, max_tokens: u32) -> bool {
     let (status, retry_after, body) = answer;
-    *status == StatusCode::BAD_REQUEST
+    matches!(status.as_u16(), 400 | 422)
         && generate_class(*status, *retry_after, body).0 == GenerateError::Rejected
+        && lowered_cap(answer, max_tokens).is_none()
+        && !prompt_too_long(answer)
 }
 
 /// Maps a non-success answer of a generate call and logs the status, the
@@ -569,7 +644,7 @@ async fn run_ladder<A: HttpAdapter>(
             None => builder,
         };
         let answer = send_raw(builder).await?;
-        if !shape_refused(&answer) {
+        if !shape_refused(&answer, request.max_tokens) {
             return Ok(LadderEnd {
                 mode,
                 answer,
@@ -615,11 +690,42 @@ async fn http_generate<A: HttpAdapter>(
     adapter: &A,
     request: &GenerateRequest<'_>,
 ) -> Result<GenerateOutput, GenerateError> {
-    let end = run_ladder(adapter, request, Some(request.timeout))
-        .await
-        .map_err(transient)?;
+    let mut attempt = *request;
+    let end = loop {
+        let end = run_ladder(adapter, &attempt, Some(attempt.timeout))
+            .await
+            .map_err(transient)?;
+        // A cap over the model's limit is not a refused shape: the same rung
+        // is asked again with a smaller cap.
+        let lower = (!end.answer.0.is_success())
+            .then(|| lowered_cap(&end.answer, attempt.max_tokens))
+            .flatten();
+        let Some(lower) = lower else {
+            break end;
+        };
+        let (error_type, error_message) = provider_error_summary(&end.answer.2, adapter.key());
+        tracing::warn!(
+            status = end.answer.0.as_u16(),
+            mode = end.mode.as_str(),
+            max_tokens = attempt.max_tokens,
+            next_max_tokens = lower,
+            error_type,
+            error_message,
+            "provider AI menolak plafon token; plafon diturunkan"
+        );
+        attempt = GenerateRequest {
+            max_tokens: lower,
+            mode: Some(end.mode),
+            ..attempt
+        };
+    };
     if end.answer.0.is_success() {
-        return adapter.output(&end.answer.2, end.mode);
+        return adapter
+            .output(&end.answer.2, end.mode)
+            .map(|output| GenerateOutput {
+                max_tokens: attempt.max_tokens,
+                ..output
+            });
     }
     if end.exhausted {
         tracing::warn!(
@@ -721,12 +827,47 @@ impl AnthropicProvider {
     }
 }
 
+/// A 2xx body that carries an `error` object and no answer: a provider
+/// failure, not an empty answer (temuan 2026-12-09, I). Overload and rate
+/// words make it transient; anything else rejects this one request.
+fn error_in_success(value: &Value, answer_field: &str, mode: OutputMode) -> Option<GenerateError> {
+    if value.get(answer_field).is_some() {
+        return None;
+    }
+    let error = value.get("error")?;
+    let text = error_text(error.to_string().as_bytes());
+    let transient = [
+        "overloaded",
+        "rate",
+        "timeout",
+        "unavailable",
+        "internal",
+        "server",
+        "capacity",
+    ]
+    .iter()
+    .any(|word| text.contains(word));
+    tracing::warn!(
+        mode = mode.as_str(),
+        transient,
+        "provider AI membalas 2xx berisi error"
+    );
+    Some(if transient {
+        GenerateError::Transient { retry_after: None }
+    } else {
+        GenerateError::Rejected
+    })
+}
+
 /// Reads the tool call or else the `text` blocks (skipping `thinking`) and
 /// the usage of an Anthropic Messages answer. A body in another shape yields
 /// empty text, which then fails schema validation like any other malformed
 /// answer. `stop_reason: refusal` is a refusal, not an empty success.
 fn anthropic_output(body: &[u8], mode: OutputMode) -> Result<GenerateOutput, GenerateError> {
     let value: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    if let Some(error) = error_in_success(&value, "content", mode) {
+        return Err(error);
+    }
     let stop_reason = value.get("stop_reason").and_then(Value::as_str);
     if stop_reason == Some("refusal") {
         let category = value
@@ -765,6 +906,7 @@ fn anthropic_output(body: &[u8], mode: OutputMode) -> Result<GenerateOutput, Gen
         },
         truncated: stop_reason == Some("max_tokens"),
         mode,
+        max_tokens: 0,
     })
 }
 
@@ -867,6 +1009,9 @@ impl OpenAiCompatProvider {
 /// `refusal` or a `content_filter` stop is a refusal, not an empty success.
 fn openai_output(body: &[u8], mode: OutputMode) -> Result<GenerateOutput, GenerateError> {
     let value: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    if let Some(error) = error_in_success(&value, "choices", mode) {
+        return Err(error);
+    }
     let finish = value
         .pointer("/choices/0/finish_reason")
         .and_then(Value::as_str);
@@ -882,11 +1027,21 @@ fn openai_output(body: &[u8], mode: OutputMode) -> Result<GenerateOutput, Genera
         );
         return Err(GenerateError::Rejected);
     }
-    let text = value
-        .pointer("/choices/0/message/content")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
+    // A string, or (some endpoints) an array of parts of which the text
+    // parts count (temuan 2026-12-09, H).
+    let text = match value.pointer("/choices/0/message/content") {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter(|part| {
+                part.get("type")
+                    .and_then(Value::as_str)
+                    .is_none_or(|kind| kind == "text" || kind == "output_text")
+            })
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .collect(),
+        _ => String::new(),
+    };
     let usage = value.get("usage").unwrap_or(&Value::Null);
     Ok(GenerateOutput {
         text,
@@ -896,6 +1051,7 @@ fn openai_output(body: &[u8], mode: OutputMode) -> Result<GenerateOutput, Genera
         },
         truncated: finish == Some("length"),
         mode,
+        max_tokens: 0,
     })
 }
 
@@ -1104,6 +1260,7 @@ impl AiProvider for FakeProvider {
                 usage,
                 truncated: false,
                 mode,
+                max_tokens: request.max_tokens,
             });
         }
         if topic.contains("lambat") {
@@ -1118,6 +1275,7 @@ impl AiProvider for FakeProvider {
                 usage,
                 truncated: false,
                 mode,
+                max_tokens: request.max_tokens,
             });
         }
         // "Buat {n} soal …" opens the generate template.
@@ -1131,7 +1289,10 @@ impl AiProvider for FakeProvider {
             .pointer("/properties/questions/items/properties/options/minItems")
             .and_then(Value::as_u64)
             .unwrap_or(4);
-        let questions: Vec<Value> = (1..=question_count)
+        // Numbers continue across calls, so the batches of one request never
+        // repeat a question.
+        let first = FAKE_QUESTION_NUMBER.fetch_add(question_count, Ordering::Relaxed);
+        let questions: Vec<Value> = (first..first + question_count)
             .map(|number| {
                 let options: Vec<String> = (1..=option_count)
                     .map(|option| format!("Pilihan {option} untuk soal {number}"))
@@ -1151,9 +1312,13 @@ impl AiProvider for FakeProvider {
             },
             truncated: false,
             mode,
+            max_tokens: request.max_tokens,
         })
     }
 }
+
+/// Next question number of the fake provider.
+static FAKE_QUESTION_NUMBER: AtomicUsize = AtomicUsize::new(1);
 
 /// The adapter chosen for one configuration.
 #[derive(Debug, Clone)]
@@ -1585,5 +1750,99 @@ mod tests {
             let p = make(Provider::Custom, base, key);
             assert_eq!(p.list_models().await, Err(expected));
         }
+    }
+
+    fn raw(code: u16, body: &str) -> RawAnswer {
+        (status(code), None, body.as_bytes().to_vec())
+    }
+
+    /// Temuan 2026-12-09, D: a cap over the model's limit is retried on the
+    /// same rung with the limit the provider names, or half the cap.
+    #[test]
+    fn a_cap_over_the_model_limit_is_lowered_not_a_shape_refusal() {
+        let anthropic = raw(
+            400,
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: 64001 > 32000, which is the maximum allowed number of output tokens for claude-haiku-5-5"}}"#,
+        );
+        assert_eq!(lowered_cap(&anthropic, 64_001), Some(32_000));
+        assert!(!shape_refused(&anthropic, 64_001));
+        let openai = raw(
+            400,
+            r#"{"error":{"message":"max_tokens is too large: 20000. This model supports at most 16384 completion tokens, whereas you provided 20000.","type":"invalid_request_error","param":"max_tokens","code":"invalid_value"}}"#,
+        );
+        assert_eq!(lowered_cap(&openai, 20_000), Some(16_384));
+        // 422 from an OpenAI-compatible server without a number: halved.
+        let vllm = raw(
+            422,
+            r#"{"error":{"message":"max_completion_tokens exceeds the model limit"}}"#,
+        );
+        assert_eq!(lowered_cap(&vllm, 10_000), Some(5_000));
+        // Never below the floor.
+        assert_eq!(lowered_cap(&vllm, 1_500), None);
+        // A field the model does not know is a shape matter, not a size.
+        let unsupported = raw(
+            400,
+            r#"{"error":{"message":"Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."}}"#,
+        );
+        assert_eq!(lowered_cap(&unsupported, 10_000), None);
+        assert!(shape_refused(&unsupported, 10_000));
+        assert_eq!(lowered_cap(&raw(500, "{}"), 10_000), None);
+    }
+
+    /// Temuan 2026-12-09, E: 422 is a refused shape too, but a prompt over
+    /// the context window is not.
+    #[test]
+    fn a_422_steps_down_the_ladder_but_a_long_prompt_does_not() {
+        let refused = raw(422, r#"{"error":{"message":"response_format is invalid"}}"#);
+        assert!(shape_refused(&refused, 8_000));
+        let long = raw(
+            400,
+            r#"{"error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}"#,
+        );
+        assert!(!shape_refused(&long, 8_000));
+        assert!(!shape_refused(
+            &raw(429, r#"{"error":{"type":"rate_limit_error"}}"#),
+            8_000
+        ));
+    }
+
+    /// Temuan 2026-12-09, I: a 200 that carries an error is a failure.
+    #[test]
+    fn an_error_inside_a_success_body_is_not_an_empty_answer() {
+        let overloaded = br#"{"error":{"type":"overloaded_error","message":"Overloaded"}}"#;
+        assert_eq!(
+            openai_output(overloaded, OutputMode::OpenAiPrompt(TokenField::MaxTokens)),
+            Err(GenerateError::Transient { retry_after: None })
+        );
+        assert_eq!(
+            anthropic_output(overloaded, OutputMode::AnthropicPrompt),
+            Err(GenerateError::Transient { retry_after: None })
+        );
+        let refused = br#"{"error":{"message":"content policy"}}"#;
+        assert_eq!(
+            openai_output(refused, OutputMode::OpenAiPrompt(TokenField::MaxTokens)),
+            Err(GenerateError::Rejected)
+        );
+        // An answer next to an `error: null` field is still an answer.
+        let fine =
+            br#"{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"error":null}"#;
+        assert_eq!(
+            openai_output(fine, OutputMode::OpenAiPrompt(TokenField::MaxTokens)).map(|o| o.text),
+            Ok("ok".to_owned())
+        );
+    }
+
+    /// Temuan 2026-12-09, H: `content` as an array of parts.
+    #[test]
+    fn openai_content_parts_are_joined() {
+        let body = br#"{"choices":[{"message":{"content":[
+            {"type":"reasoning","text":"pikir dulu"},
+            {"type":"text","text":"{\"questions\":"},
+            {"type":"output_text","text":"[]}"}
+        ]},"finish_reason":"length"}]}"#;
+        let output =
+            openai_output(body, OutputMode::OpenAiPrompt(TokenField::MaxTokens)).expect("answer");
+        assert_eq!(output.text, r#"{"questions":[]}"#);
+        assert!(output.truncated);
     }
 }

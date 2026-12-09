@@ -2236,7 +2236,7 @@ export interface components {
          *     Fixed codes only: the provider's own error text never gets here.
          * @enum {string}
          */
-        GenerationErrorCode: "invalid_output" | "provider_error" | "config_error" | "timeout" | "interrupted" | "confirmation_expired";
+        GenerationErrorCode: "invalid_output" | "provider_error" | "config_error" | "timeout" | "output_truncated" | "interrupted" | "confirmation_expired";
         /**
          * @description Satu permintaan generate. Kegagalan provider, waktu habis, dan topik tidak
          *     relevan tampil di sini sebagai `status` + `error_code`, bukan kode HTTP.

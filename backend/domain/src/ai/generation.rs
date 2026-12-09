@@ -44,17 +44,28 @@ pub const DRAFT_TTL: Duration = Duration::hours(24);
 /// the one-request-per-teacher slot after this long.
 pub const CONFIRMATION_TTL: Duration = Duration::minutes(10);
 
-/// Extra output room for models that think before answering (thinking or
-/// reasoning tokens count against the same cap). Billed only when used.
-pub const THINKING_HEADROOM_TOKENS: u32 = 2_000;
-/// Output cap of the relevance call: 400 for the answer plus the headroom.
-pub const RELEVANCE_MAX_TOKENS: u32 = 400 + THINKING_HEADROOM_TOKENS;
-/// Hard ceiling of the generate call, whatever the request asks for: the
-/// largest request (50 questions, 5 options) plus the thinking headroom.
-pub const GENERATE_MAX_TOKENS_CAP: u32 = 16_000;
+/// Output cap of the relevance call. Only a ceiling: providers bill the
+/// tokens actually used, and thinking or reasoning models spend part of the
+/// cap before the answer starts (temuan 2026-12-09).
+pub const RELEVANCE_MAX_TOKENS: u32 = 4_000;
+/// Fixed part of the generate call's output cap; see [`generate_max_tokens`].
+pub const GENERATE_BASE_TOKENS: u32 = 4_000;
+/// Hard ceiling of every call, also after a cut-off answer doubled the cap.
+pub const GENERATE_MAX_TOKENS_CAP: u32 = 32_000;
+/// A cap the provider says is too large is never lowered below this.
+pub const MIN_TOKEN_CAP: u32 = 1_024;
+/// Questions asked for in one provider call. Larger requests are split, so
+/// one answer stays short enough to finish within the call timeout.
+pub const BATCH_SIZE: u32 = 5;
+/// Calls of one request that run at the same time.
+pub const BATCH_CONCURRENCY: usize = 3;
+/// Extra rounds for questions still missing after the first round (dropped
+/// by the check, duplicates, a cut-off answer, a failed batch).
+pub const TOP_UP_ROUNDS: u32 = 1;
 /// Transient provider failures are retried this many times.
 pub const TRANSIENT_RETRIES: u32 = 2;
-/// An answer that does not match the schema is asked for once more.
+/// An answer without a single usable question is asked for once more. A
+/// cut-off answer is retried with a larger cap instead and does not count.
 pub const SCHEMA_RETRIES: u32 = 1;
 
 pub const GRADE_MESSAGE: &str = "Pilih kelas.";
@@ -246,8 +257,12 @@ pub enum GenerationErrorCode {
     /// The school's AI configuration needs the super admin: key, balance,
     /// model name, or a model that refuses every request shape.
     ConfigError,
-    /// `AI_TIMEOUT_SECONDS` passed.
+    /// Every try of a provider call ran out of `AI_TIMEOUT_SECONDS`, or
+    /// the whole request ran out of its own budget.
     Timeout,
+    /// The answers kept stopping at the output cap, also at the ceiling, and
+    /// not one question was complete.
+    OutputTruncated,
     /// The application restarted while the request was running.
     Interrupted,
     /// The teacher never answered the "Sebagian relevan" warning.
@@ -261,6 +276,7 @@ impl GenerationErrorCode {
             Self::ProviderError => "provider_error",
             Self::ConfigError => "config_error",
             Self::Timeout => "timeout",
+            Self::OutputTruncated => "output_truncated",
             Self::Interrupted => "interrupted",
             Self::ConfirmationExpired => "confirmation_expired",
         }
@@ -272,6 +288,7 @@ impl GenerationErrorCode {
             Self::ProviderError,
             Self::ConfigError,
             Self::Timeout,
+            Self::OutputTruncated,
             Self::Interrupted,
             Self::ConfirmationExpired,
         ]
@@ -290,10 +307,10 @@ pub enum Verdict {
 }
 
 /// The provider's answer to the relevance prompt as `relevansi-v1` describes
-/// it. Unknown fields and a missing `verdict` or `reason` fail
-/// deserialisation.
+/// it. A missing `verdict` or `reason` fails deserialisation; fields the
+/// schema does not know are ignored (temuan 2026-12-09: accept loosely,
+/// validate what is used).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct RelevanceOutput {
     pub verdict: Verdict,
     pub reason: String,
@@ -361,9 +378,9 @@ impl Relevance {
 }
 
 /// One question in the provider's answer (`soal-pg-v2`). The key is a single
-/// index, so "exactly one correct option" is guaranteed by the shape.
+/// index, so "exactly one correct option" is guaranteed by the shape. Built
+/// by the tolerant parser in the `api` crate, one question at a time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct AiQuestion {
     pub text: String,
     pub options: Vec<String>,
@@ -372,7 +389,6 @@ pub struct AiQuestion {
 
 /// The provider's whole answer to the generate prompt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct AiQuestionSet {
     pub questions: Vec<AiQuestion>,
 }
@@ -393,32 +409,132 @@ pub struct Draft {
     pub options: Vec<DraftOption>,
 }
 
+/// Why one question of an answer was dropped. The labels are fixed, so they
+/// can be logged without any of the question's text (temuan 2026-12-09, J).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum DiscardReason {
+    /// Empty question text or an empty option.
+    Empty,
+    /// Question or option over the length limit.
+    TooLong,
+    /// Not exactly `option_count` options.
+    OptionsCount,
+    /// `answer_index` outside the options.
+    AnswerIndex,
+    /// Two options with the same text (K3).
+    DuplicateOption,
+    /// LaTeX that nothing can render while S17 is postponed.
+    Latex,
+    /// The same question as one already kept (another batch, a top-up).
+    DuplicateQuestion,
+    /// An item of the answer that is not a question object at all: no text,
+    /// options that are not text, or an `answer_index` that is not a whole
+    /// number.
+    Malformed,
+}
+
+impl DiscardReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Empty => "empty",
+            Self::TooLong => "too_long",
+            Self::OptionsCount => "options_count",
+            Self::AnswerIndex => "answer_index",
+            Self::DuplicateOption => "duplicate_option",
+            Self::Latex => "latex",
+            Self::DuplicateQuestion => "duplicate_question",
+            Self::Malformed => "malformed",
+        }
+    }
+}
+
 /// Outcome of [`check_drafts`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DraftCheck {
     pub drafts: Vec<Draft>,
     /// Questions dropped for breaking a rule (FR-94).
     pub discarded: usize,
+    /// One entry per dropped question, for the log.
+    pub reasons: Vec<DiscardReason>,
 }
 
-/// LaTeX delimiters or commands. S17 is postponed, so nothing can render
-/// them: a pair of `$`, or a backslash starting a command or `\(` / `\[`.
-/// A single `$` (a price) is ordinary text.
-fn has_latex(text: &str) -> bool {
-    if text.matches('$').count() >= 2 {
-        return true;
+impl DraftCheck {
+    /// Adds the drafts of another answer, dropping questions already kept
+    /// and anything beyond `limit`. Surplus is not counted as discarded.
+    pub fn merge(&mut self, other: Self, limit: usize) {
+        self.discarded += other.discarded;
+        self.reasons.extend(other.reasons);
+        for draft in other.drafts {
+            if self.drafts.len() >= limit {
+                break;
+            }
+            let key = normalized(&draft.body);
+            if self.drafts.iter().any(|kept| normalized(&kept.body) == key) {
+                self.discarded += 1;
+                self.reasons.push(DiscardReason::DuplicateQuestion);
+            } else {
+                self.drafts.push(draft);
+            }
+        }
     }
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\\'
-            && chars
-                .peek()
-                .is_some_and(|next| next.is_alphabetic() || matches!(next, '(' | '[' | ')' | ']'))
-        {
+
+    /// Dropped questions per reason, in a fixed order: `(label, count)`.
+    pub fn reason_counts(&self) -> Vec<(&'static str, usize)> {
+        let mut sorted = self.reasons.clone();
+        sorted.sort_unstable();
+        let mut counts: Vec<(&'static str, usize)> = Vec::new();
+        for reason in sorted {
+            match counts.last_mut() {
+                Some((label, count)) if *label == reason.as_str() => *count += 1,
+                _ => counts.push((reason.as_str(), 1)),
+            }
+        }
+        counts
+    }
+}
+
+/// LaTeX commands a model reaches for when it writes formulas. A backslash
+/// followed by anything else (`\n` in code, `C:\Users` in a path) is text.
+const LATEX_COMMANDS: [&str; 40] = [
+    "frac", "dfrac", "tfrac", "sqrt", "times", "cdot", "div", "pm", "mp", "le", "leq", "ge", "geq",
+    "neq", "ne", "approx", "equiv", "infty", "pi", "alpha", "beta", "gamma", "theta", "lambda",
+    "mu", "sigma", "omega", "Delta", "sum", "int", "lim", "log", "sin", "cos", "tan", "left",
+    "right", "mathrm", "text", "circ",
+];
+
+/// LaTeX that cannot be rendered while S17 is postponed: `\(` / `\[`
+/// delimiters, a known math command, or a `$…$` pair whose content looks like
+/// math. Code (`\n`, `printf("%d\n")`), paths (`C:\Users`), and prices or
+/// shell variables (`$5`, `$x dan $y`) are ordinary text (temuan 2026-12-09, K).
+fn has_latex(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    for (i, c) in chars.iter().enumerate() {
+        if *c != '\\' {
+            continue;
+        }
+        let rest = &chars[i + 1..];
+        if matches!(rest.first(), Some('(' | '[')) {
+            return true;
+        }
+        let word: String = rest
+            .iter()
+            .take_while(|c| c.is_ascii_alphabetic())
+            .collect();
+        let boundary = rest
+            .get(word.len())
+            .is_none_or(|next| !next.is_ascii_alphanumeric());
+        if boundary && LATEX_COMMANDS.contains(&word.as_str()) {
             return true;
         }
     }
-    false
+    // `$…$` with math inside: a caret, an underscore, braces, or a backslash.
+    let parts: Vec<&str> = text.split('$').collect();
+    parts
+        .iter()
+        .enumerate()
+        // Odd parts sit between two dollars; the last part has no closing one.
+        .filter(|(index, _)| index % 2 == 1 && index + 1 < parts.len())
+        .any(|(_, inner)| inner.contains(['^', '_', '{', '}', '\\']))
 }
 
 /// Characters nobody can see but that change what is shown or stored:
@@ -427,10 +543,6 @@ fn has_latex(text: &str) -> bool {
 fn is_hidden_char(c: char) -> bool {
     (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
         || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
-}
-
-fn has_hidden_chars(text: &str) -> bool {
-    text.chars().any(is_hidden_char)
 }
 
 fn without_hidden_chars(text: &str) -> String {
@@ -444,41 +556,51 @@ fn normalized(text: &str) -> String {
         .to_lowercase()
 }
 
-/// `None` when the question breaks a rule.
-fn to_draft(question: &AiQuestion, option_count: usize) -> Option<Draft> {
-    let body = question.text.trim();
-    if body.is_empty()
-        || body.chars().count() > BODY_MAX_CHARS
-        || has_latex(body)
-        || has_hidden_chars(body)
-    {
-        return None;
+/// One question as a draft, or the rule it breaks. Hidden characters are
+/// removed rather than dropping the question.
+fn to_draft(question: &AiQuestion, option_count: usize) -> Result<Draft, DiscardReason> {
+    let body = without_hidden_chars(question.text.trim());
+    let body = body.trim();
+    if body.is_empty() {
+        return Err(DiscardReason::Empty);
+    }
+    if body.chars().count() > BODY_MAX_CHARS {
+        return Err(DiscardReason::TooLong);
+    }
+    if has_latex(body) {
+        return Err(DiscardReason::Latex);
     }
     if question.options.len() != option_count {
-        return None;
+        return Err(DiscardReason::OptionsCount);
     }
     let answer = usize::try_from(question.answer_index)
         .ok()
-        .filter(|i| *i < option_count)?;
+        .filter(|i| *i < option_count)
+        .ok_or(DiscardReason::AnswerIndex)?;
     let mut seen = HashSet::new();
     let mut options = Vec::with_capacity(option_count);
     for (index, option) in question.options.iter().enumerate() {
-        let text = option.trim();
-        if text.is_empty()
-            || text.chars().count() > OPTION_BODY_MAX_CHARS
-            || has_latex(text)
-            || has_hidden_chars(text)
-            // K3: twin options are refused for AI drafts only.
-            || !seen.insert(normalized(text))
-        {
-            return None;
+        let text = without_hidden_chars(option.trim());
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(DiscardReason::Empty);
+        }
+        if text.chars().count() > OPTION_BODY_MAX_CHARS {
+            return Err(DiscardReason::TooLong);
+        }
+        if has_latex(text) {
+            return Err(DiscardReason::Latex);
+        }
+        // K3: twin options are refused for AI drafts only.
+        if !seen.insert(normalized(text)) {
+            return Err(DiscardReason::DuplicateOption);
         }
         options.push(DraftOption {
             body: text.to_owned(),
             is_correct: index == answer,
         });
     }
-    Some(Draft {
+    Ok(Draft {
         body: body.to_owned(),
         options,
     })
@@ -486,29 +608,58 @@ fn to_draft(question: &AiQuestion, option_count: usize) -> Option<Draft> {
 
 /// Step 5 of `docs/TRD.md` 6.14: surplus questions are cut, every remaining
 /// one is checked on its own, and `answer_index` becomes `is_correct`.
+/// Questions repeated inside the answer count as duplicates.
 pub fn check_drafts(set: &AiQuestionSet, option_count: usize, question_count: usize) -> DraftCheck {
-    let considered = set.questions.iter().take(question_count);
-    let total = considered.len();
-    let drafts: Vec<Draft> = considered
-        .filter_map(|q| to_draft(q, option_count))
-        .collect();
-    DraftCheck {
-        discarded: total - drafts.len(),
-        drafts,
+    let mut check = DraftCheck::default();
+    for question in &set.questions {
+        if check.drafts.len() >= question_count {
+            break;
+        }
+        match to_draft(question, option_count) {
+            Ok(draft) => check.merge(
+                DraftCheck {
+                    drafts: vec![draft],
+                    ..DraftCheck::default()
+                },
+                question_count,
+            ),
+            Err(reason) => {
+                check.discarded += 1;
+                check.reasons.push(reason);
+            }
+        }
     }
+    check
 }
 
-/// Output cap of the generate call, so one request has a bounded cost: a
-/// fixed overhead plus a per-question budget that grows with the options.
+/// Output cap of one generate call: a fixed allowance for thinking or
+/// reasoning plus a generous budget per question. Only a ceiling: providers
+/// bill the tokens used, and cost is held by the daily quota and the
+/// question limit (temuan 2026-12-09, A).
 pub fn generate_max_tokens(question_count: u32, option_count: u32) -> u32 {
-    const OVERHEAD: u32 = 300;
-    const PER_QUESTION: u32 = 120;
-    const PER_OPTION: u32 = 30;
+    const PER_QUESTION: u32 = 500;
+    const PER_OPTION: u32 = 50;
     let per_question = PER_QUESTION.saturating_add(PER_OPTION.saturating_mul(option_count));
-    OVERHEAD
-        .saturating_add(THINKING_HEADROOM_TOKENS)
+    GENERATE_BASE_TOKENS
         .saturating_add(question_count.saturating_mul(per_question))
         .min(GENERATE_MAX_TOKENS_CAP)
+}
+
+/// The cap for the next try after an answer stopped at `current`.
+pub fn escalated_cap(current: u32) -> u32 {
+    current.saturating_mul(2).min(GENERATE_MAX_TOKENS_CAP)
+}
+
+/// How a request of `question_count` questions is split into calls.
+pub fn batch_sizes(question_count: u32) -> Vec<u32> {
+    let mut left = question_count;
+    let mut sizes = Vec::new();
+    while left > 0 {
+        let size = left.min(BATCH_SIZE);
+        sizes.push(size);
+        left -= size;
+    }
+    sizes
 }
 
 /// How one failed provider call is treated (`docs/TRD.md` 6.14, Coba ulang).
@@ -705,6 +856,7 @@ mod tests {
             GenerationErrorCode::ProviderError,
             GenerationErrorCode::ConfigError,
             GenerationErrorCode::Timeout,
+            GenerationErrorCode::OutputTruncated,
             GenerationErrorCode::Interrupted,
             GenerationErrorCode::ConfirmationExpired,
         ] {
@@ -754,13 +906,66 @@ mod tests {
             question("Opsi kembar", &["Jakarta", " jakarta ", "c", "d"], 0),
             question("Hitung $x^2$", &["a", "b", "c", "d"], 0),
             question("Pecahan", &["\\frac{1}{2}", "b", "c", "d"], 0),
-            question("Karakter\u{0} nol", &["a", "b", "c", "d"], 0),
-            question("Arah teks", &["a\u{202E}", "b", "c", "d"], 0),
+            question("Soal baik", &["e", "f", "g", "h"], 1),
         ]);
         let out = check_drafts(&input, 4, 30);
         assert_eq!(out.drafts.len(), 1);
         assert_eq!(out.drafts[0].body, "Soal baik");
-        assert_eq!(out.discarded, 13);
+        assert_eq!(out.discarded, 12);
+        assert_eq!(
+            out.reason_counts(),
+            [
+                ("empty", 2),
+                ("too_long", 2),
+                ("options_count", 2),
+                ("answer_index", 2),
+                ("duplicate_option", 1),
+                ("latex", 2),
+                ("duplicate_question", 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn hidden_characters_are_removed_instead_of_dropping_the_question() {
+        let input = set(vec![
+            question("Karakter\u{0} nol", &["a", "b", "c", "d"], 0),
+            question("Arah teks", &["a\u{202E}", "b", "c", "d"], 0),
+        ]);
+        let out = check_drafts(&input, 4, 30);
+        assert_eq!(out.discarded, 0);
+        assert_eq!(out.drafts[0].body, "Karakter nol");
+        assert_eq!(out.drafts[1].options[0].body, "a");
+    }
+
+    #[test]
+    fn drafts_of_several_answers_merge_without_twins_or_surplus() {
+        let mut all = check_drafts(
+            &set(vec![
+                question("Ibu kota Indonesia?", &["a", "b", "c"], 0),
+                question("Hasil 2 + 3?", &["4", "5", "6"], 1),
+            ]),
+            3,
+            2,
+        );
+        let more = check_drafts(
+            &set(vec![
+                question("  ibu kota   INDONESIA? ", &["x", "y", "z"], 0),
+                question("Planet terbesar?", &["a", "b", "c"], 2),
+                question("Warna langit?", &["a", "b", "c"], 2),
+            ]),
+            3,
+            3,
+        );
+        all.merge(more, 3);
+        let bodies: Vec<&str> = all.drafts.iter().map(|d| d.body.as_str()).collect();
+        assert_eq!(
+            bodies,
+            ["Ibu kota Indonesia?", "Hasil 2 + 3?", "Planet terbesar?"]
+        );
+        // The surplus "Warna langit?" is not a discarded question.
+        assert_eq!(all.discarded, 1);
+        assert_eq!(all.reason_counts(), [("duplicate_question", 1)]);
     }
 
     #[test]
@@ -777,23 +982,44 @@ mod tests {
 
     #[test]
     fn latex_is_detected_but_a_lone_dollar_is_text() {
-        assert!(has_latex("Nilai $x$ adalah"));
+        assert!(has_latex("Nilai $x^2$ adalah"));
+        assert!(has_latex("Nilai $\\pi$"));
         assert!(has_latex("\\sqrt{9}"));
+        assert!(has_latex("Hasil 3 \\times 4"));
         assert!(has_latex("\\(a+b\\)"));
+        assert!(has_latex("\\[x\\]"));
+        assert!(has_latex("\\frac{1}{2}"));
         assert!(!has_latex("Harga buku $5"));
         assert!(!has_latex("x² + √9 ≤ 10"));
         assert!(!has_latex("C:\\ 100%"));
     }
 
+    /// Informatika and KKA questions quote code and paths (temuan 2026-12-09, K).
     #[test]
-    fn question_set_rejects_unknown_and_missing_fields() {
+    fn code_paths_and_shell_variables_are_not_latex() {
+        for text in [
+            "Apa keluaran printf(\"%d\\n\", x)?",
+            "File disimpan di C:\\Users\\siswa\\tugas.txt",
+            "Perintah echo $x dan $y menampilkan apa?",
+            "Harga $5 lalu naik menjadi $7",
+            "Di Python, \\t berarti tab dan \\n baris baru",
+            "Lambang \\textbackslash dipakai di LaTeX",
+            "Variabel $HOME berisi folder pengguna",
+        ] {
+            assert!(!has_latex(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn question_set_ignores_unknown_fields_but_needs_the_known_ones() {
         let ok = r#"{"questions":[{"text":"a","options":["x","y","z"],"answer_index":0}]}"#;
         assert!(serde_json::from_str::<AiQuestionSet>(ok).is_ok());
+        let extra =
+            r#"{"questions":[{"text":"a","options":["x"],"answer_index":0,"explanation":"e"}]}"#;
+        assert!(serde_json::from_str::<AiQuestionSet>(extra).is_ok());
         for bad in [
-            r#"{"questions":[{"text":"a","options":["x"],"answer_index":0,"explanation":"e"}]}"#,
             r#"{"questions":[{"text":"a","options":["x"]}]}"#,
             r#"{"questions":[{"text":"a","options":"x","answer_index":0}]}"#,
-            r#"{"questions":[],"note":"n"}"#,
             r#"{"items":[]}"#,
             r#"[]"#,
         ] {
@@ -802,7 +1028,7 @@ mod tests {
     }
 
     #[test]
-    fn relevance_output_is_strict() {
+    fn relevance_output_needs_its_fields_and_limits() {
         let ok =
             r#"{"verdict":"partial","reason":"Sebagian materi kelas 9","suggestions":["SPLDV"]}"#;
         let parsed: RelevanceOutput = serde_json::from_str(ok).expect("valid");
@@ -812,13 +1038,17 @@ mod tests {
             r#"{"verdict":"maybe","reason":"r","suggestions":[]}"#,
             r#"{"verdict":"relevant","suggestions":[]}"#,
             r#"{"verdict":"relevant","reason":"r","suggestions":null}"#,
-            r#"{"verdict":"relevant","reason":"r","suggestions":[],"score":1}"#,
         ] {
             assert!(
                 serde_json::from_str::<RelevanceOutput>(bad).is_err(),
                 "{bad}"
             );
         }
+        let scored: RelevanceOutput = serde_json::from_str(
+            r#"{"verdict":"relevant","reason":"r","suggestions":[],"score":1}"#,
+        )
+        .expect("unknown fields are ignored");
+        assert_eq!(scored.verdict, Verdict::Relevant);
         // Absent `suggestions` reads as none (docs/TRD.md, catatan S18).
         let bare: RelevanceOutput =
             serde_json::from_str(r#"{"verdict":"relevant","reason":"r"}"#).expect("valid");
@@ -864,20 +1094,36 @@ mod tests {
     }
 
     #[test]
-    fn max_tokens_grows_with_the_request_and_is_capped() {
-        let base = 300 + THINKING_HEADROOM_TOKENS;
-        assert_eq!(generate_max_tokens(1, 4), base + 240);
-        assert_eq!(generate_max_tokens(10, 4), base + 2400);
-        assert!(generate_max_tokens(10, 5) > generate_max_tokens(10, 3));
-        assert_eq!(generate_max_tokens(30, 5), base + 30 * 270);
-        // The largest request a school can allow, headroom included, still
-        // fits under the cap.
-        assert_eq!(generate_max_tokens(50, 5), base + 50 * 270);
-        assert!(generate_max_tokens(50, 5) <= GENERATE_MAX_TOKENS_CAP);
+    fn max_tokens_is_a_loose_ceiling_that_grows_with_the_request() {
+        assert_eq!(generate_max_tokens(1, 4), GENERATE_BASE_TOKENS + 700);
+        assert_eq!(generate_max_tokens(5, 4), GENERATE_BASE_TOKENS + 3_500);
+        assert!(generate_max_tokens(5, 5) > generate_max_tokens(5, 3));
+        // The production incident: 10 hard questions stopped at 4 700 tokens.
+        assert!(generate_max_tokens(10, 4) >= 10_000);
         assert_eq!(
             generate_max_tokens(u32::MAX, u32::MAX),
             GENERATE_MAX_TOKENS_CAP
         );
+    }
+
+    #[test]
+    fn a_cut_off_answer_doubles_the_cap_up_to_the_ceiling() {
+        assert_eq!(escalated_cap(7_500), 15_000);
+        assert_eq!(escalated_cap(20_000), GENERATE_MAX_TOKENS_CAP);
+        assert_eq!(
+            escalated_cap(GENERATE_MAX_TOKENS_CAP),
+            GENERATE_MAX_TOKENS_CAP
+        );
+    }
+
+    #[test]
+    fn requests_are_split_into_batches() {
+        assert_eq!(batch_sizes(1), [1]);
+        assert_eq!(batch_sizes(5), [5]);
+        assert_eq!(batch_sizes(10), [5, 5]);
+        assert_eq!(batch_sizes(12), [5, 5, 2]);
+        assert_eq!(batch_sizes(50).len(), 10);
+        assert!(batch_sizes(0).is_empty());
     }
 
     #[test]

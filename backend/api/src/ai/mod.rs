@@ -44,6 +44,10 @@ pub const TESTS_PER_MINUTE: u32 = 10;
 pub const GENERATIONS_PER_MINUTE: u32 = 10;
 /// How long a successful test may be used to save a configuration (FR-80).
 pub const VERIFIED_TTL: Duration = Duration::from_secs(10 * 60);
+/// A request may take this many call budgets in a row.
+const REQUEST_TIMEOUT_CALLS: u32 = 5;
+/// Ceiling of one request's budget, whatever `AI_TIMEOUT_SECONDS` says.
+const REQUEST_TIMEOUT_MAX: Duration = Duration::from_secs(15 * 60);
 
 /// The last successful connection test of one super admin, kept in memory
 /// until the configuration is saved (before the first save there is no
@@ -79,7 +83,7 @@ pub struct AiRuntime {
     /// `AI_MAX_CONCURRENT`: provider calls of generate requests at once.
     /// Separate from the heavy-job slot: these wait for the network, not CPU.
     generate_slots: Arc<Semaphore>,
-    /// `AI_TIMEOUT_SECONDS`: budget of one background run of a request.
+    /// `AI_TIMEOUT_SECONDS`: budget of one provider call.
     generate_timeout: Duration,
     retry_pace: generate::RetryPace,
     /// Cancel handles of the generate tasks running in this process, each
@@ -142,8 +146,20 @@ impl AiRuntime {
         self.generate_slots.clone()
     }
 
+    /// Budget of one provider call (`AI_TIMEOUT_SECONDS`).
     pub fn generate_timeout(&self) -> Duration {
         self.generate_timeout
+    }
+
+    /// Budget of one background run of a request: relevance, every batch,
+    /// cut-off retries, and the top-up round. Separate from the call budget
+    /// (temuan 2026-12-09, C): a few calls in a row, never more than
+    /// [`REQUEST_TIMEOUT_MAX`].
+    pub fn request_timeout(&self) -> Duration {
+        self.generate_timeout
+            .saturating_mul(REQUEST_TIMEOUT_CALLS)
+            .min(REQUEST_TIMEOUT_MAX)
+            .max(self.generate_timeout)
     }
 
     pub fn retry_pace(&self) -> generate::RetryPace {

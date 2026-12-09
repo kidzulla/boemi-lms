@@ -20,7 +20,8 @@ export const AI_TOPIC_PLACEHOLDER =
 export const AI_DATA_NOTE =
   "Hanya kelas, mapel, topik, dan pengaturan soal yang dikirim ke penyedia AI.";
 
-export const AI_WAITING_TEXT = "Sedang membuat soal… Ini bisa memakan waktu hingga 2 menit.";
+export const AI_WAITING_TEXT =
+  "Sedang membuat soal… Ini bisa memakan waktu beberapa menit, lebih lama untuk soal yang banyak.";
 export const AI_LOCKED_REASON =
   "Editor soal dikunci sampai soal selesai dibuat. Pilih Batalkan untuk kembali mengedit.";
 export const AI_RESUMED_TEXT =
@@ -52,9 +53,11 @@ const FAILURE_GENERIC =
   "Soal belum berhasil dibuat. Coba lagi sebentar lagi. Jatah hari ini tidak berkurang.";
 const FAILURE_MESSAGES: Partial<Record<AiGenerationErrorCode, string>> = {
   timeout:
-    "AI tidak menjawab dalam 2 menit. Coba lagi sebentar lagi. Jatah hari ini tidak berkurang.",
+    "AI tidak menjawab tepat waktu. Kurangi jumlah soal atau coba lagi sebentar lagi. Jatah hari ini tidak berkurang.",
   invalid_output:
-    "Soal dari AI belum sesuai format. Coba lagi, atau minta admin sekolah mengganti model AI. Jatah hari ini tidak berkurang.",
+    "Soal dari AI belum sesuai format. Coba lagi sebentar lagi. Jatah hari ini tidak berkurang.",
+  output_truncated:
+    "Soalnya terlalu banyak untuk sekali buat. Kurangi jumlah soal lalu coba lagi. Jatah hari ini tidak berkurang.",
   config_error:
     "Soal belum bisa dibuat karena pengaturan AI sekolah perlu diperiksa. Hubungi admin sekolah. Jatah hari ini tidak berkurang.",
 };

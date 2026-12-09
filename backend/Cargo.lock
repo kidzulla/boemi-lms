@@ -289,7 +289,7 @@ dependencies = [
 
 [[package]]
 name = "boemi-api"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "anyhow",
  "axum",
@@ -333,7 +333,7 @@ dependencies = [
 
 [[package]]
 name = "boemi-domain"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -345,7 +345,7 @@ dependencies = [
 
 [[package]]
 name = "boemi-infra"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -368,7 +368,7 @@ dependencies = [
 
 [[package]]
 name = "boemi-test-support"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "axum",
  "boemi-api",
@@ -385,7 +385,7 @@ dependencies = [
 
 [[package]]
 name = "boemi-worker"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "tokio",
  "tracing",

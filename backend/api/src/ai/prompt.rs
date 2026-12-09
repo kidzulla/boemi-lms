@@ -12,7 +12,7 @@
 use std::sync::LazyLock;
 
 use boemi_domain::ai::generation::{
-    AiQuestionSet, GenerateParams, QUESTION_COUNT_MAX, RelevanceOutput, SchemaMismatch,
+    AiQuestion, AiQuestionSet, GenerateParams, QUESTION_COUNT_MAX, RelevanceOutput, SchemaMismatch,
 };
 use serde_json::{Value, json};
 
@@ -180,49 +180,264 @@ pub fn relevance_prompt(params: &GenerateParams) -> String {
     fill_template(RELEVANCE_TEMPLATE, params, &relevance_schema())
 }
 
-/// Some models wrap JSON in a Markdown code fence even when told not to.
-fn unfenced(text: &str) -> &str {
-    let trimmed = text.trim();
-    // A code fence anywhere, also after a sentence of prose (prompt-only
-    // mode on models or endpoints that ignore the format request).
-    if let Some(start) = trimmed.find("```") {
-        let inner = &trimmed[start + 3..];
-        let inner = match inner.find("```") {
-            Some(end) => &inner[..end],
-            None => inner,
+/// Index just past the JSON value that starts at `start` (`{` or `[`), found
+/// by matching brackets outside strings. `None` when the text ends first.
+fn balanced_end(text: &str, start: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (offset, c) in text[start..].char_indices() {
+        if in_string {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => in_string = true,
+            '{' | '[' => depth += 1,
+            '}' | ']' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(start + offset + c.len_utf8());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The text without `<think>…</think>` reasoning blocks (DeepSeek, Qwen and
+/// other models behind a Custom endpoint). A closing tag without an opening
+/// one means everything before it was reasoning.
+fn without_think_blocks(text: &str) -> String {
+    let mut rest = text;
+    if let Some(end) = rest.find("</think>")
+        && !rest[..end].contains("<think>")
+    {
+        rest = &rest[end + "</think>".len()..];
+    }
+    let mut out = String::with_capacity(rest.len());
+    while let Some(start) = rest.find("<think>") {
+        out.push_str(&rest[..start]);
+        match rest[start..].find("</think>") {
+            Some(end) => rest = &rest[start + end + "</think>".len()..],
+            None => {
+                rest = "";
+                break;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The contents of every Markdown code fence, language tag removed.
+fn fenced_blocks(text: &str) -> Vec<&str> {
+    let mut blocks = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("```") {
+        let inner = &rest[start + 3..];
+        let (block, next) = match inner.find("```") {
+            Some(end) => (&inner[..end], &inner[end + 3..]),
+            None => (inner, ""),
         };
-        // Drop the language tag on the opening fence line.
-        let body = match inner.split_once('\n') {
+        let body = match block.split_once('\n') {
             Some((tag, body)) if !tag.trim_start().starts_with(['{', '[']) => body,
-            _ => inner,
+            _ => block,
         };
-        return body.trim();
+        blocks.push(body.trim());
+        rest = next;
     }
-    // Prose around a bare object: take the outermost braces. The result
-    // still has to pass the strict schema parse.
-    match (trimmed.find('{'), trimmed.rfind('}')) {
-        (Some(open), Some(close)) if open < close => &trimmed[open..=close],
-        _ => trimmed,
+    blocks
+}
+
+/// Most `{` / `[` positions tried when looking for JSON inside prose.
+const MAX_JSON_STARTS: usize = 400;
+
+/// The first balanced JSON value in the text that parses.
+fn first_json_value(text: &str) -> Option<Value> {
+    text.char_indices()
+        .filter(|(_, c)| matches!(c, '{' | '['))
+        .take(MAX_JSON_STARTS)
+        .find_map(|(start, _)| {
+            let end = balanced_end(text, start)?;
+            serde_json::from_str::<Value>(&text[start..end]).ok()
+        })
+}
+
+/// Finds the JSON value of an answer (temuan 2026-12-09, 3.3), in this
+/// order: the whole text as it is; the text without `<think>` blocks; each
+/// code fence; the first balanced value that parses. The whole text always
+/// comes first, so valid JSON whose strings quote ``` or braces (code in an
+/// Informatika question) is never cut apart.
+fn extract_json(text: &str) -> Option<Value> {
+    let trimmed = text.trim();
+    if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+        return Some(value);
+    }
+    let thought_free = without_think_blocks(trimmed);
+    let cleaned = thought_free.trim();
+    if let Ok(value) = serde_json::from_str::<Value>(cleaned) {
+        return Some(value);
+    }
+    fenced_blocks(cleaned)
+        .into_iter()
+        .find_map(|block| serde_json::from_str::<Value>(block).ok())
+        .or_else(|| first_json_value(cleaned))
+}
+
+/// Questions read from one answer, one at a time.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParsedQuestions {
+    pub questions: Vec<AiQuestion>,
+    /// Items that were not question objects at all.
+    pub malformed: usize,
+    /// The answer was cut off and only the complete questions before the cut
+    /// were kept.
+    pub salvaged: bool,
+}
+
+/// `answer_index` as a whole number: an integer, a number in a string, or a
+/// float without a fraction. Nothing is guessed from other fields.
+fn whole_number(value: &Value) -> Option<i64> {
+    match value {
+        Value::Number(n) => n.as_i64().or_else(|| {
+            n.as_f64()
+                .filter(|f| f.fract() == 0.0 && f.abs() < 1e9)
+                .map(|f| f as i64)
+        }),
+        Value::String(s) => s.trim().parse::<i64>().ok(),
+        _ => None,
     }
 }
 
-/// Layer 3 of `docs/TRD.md` 6.14 for the generate answer: unknown fields,
-/// missing fields, wrong types, and an empty list are a mismatch. Limits on
-/// single questions are checked by `check_drafts`, one question at a time.
-pub fn parse_questions(text: &str) -> Result<AiQuestionSet, SchemaMismatch> {
-    let set: AiQuestionSet = serde_json::from_str(unfenced(text)).map_err(|_| SchemaMismatch)?;
+/// One item of the answer as a question; unknown fields are ignored.
+fn lenient_question(item: &Value) -> Option<AiQuestion> {
+    let object = item.as_object()?;
+    let text = object
+        .get("text")
+        .or_else(|| object.get("question"))?
+        .as_str()?
+        .to_owned();
+    let options = object
+        .get("options")?
+        .as_array()?
+        .iter()
+        .map(|option| match option {
+            Value::String(s) => Some(s.clone()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        })
+        .collect::<Option<Vec<String>>>()?;
+    let answer_index = whole_number(object.get("answer_index")?)?;
+    Some(AiQuestion {
+        text,
+        options,
+        answer_index,
+    })
+}
+
+/// The list of question items: the root array, `questions`, or the only
+/// array of objects in the root object.
+fn question_items(value: &Value) -> Option<&Vec<Value>> {
+    match value {
+        Value::Array(items) => Some(items),
+        Value::Object(map) => map.get("questions").and_then(Value::as_array).or_else(|| {
+            let mut arrays = map
+                .values()
+                .filter_map(Value::as_array)
+                .filter(|items| items.iter().any(Value::is_object));
+            let only = arrays.next()?;
+            arrays.next().is_none().then_some(only)
+        }),
+        _ => None,
+    }
+}
+
+/// The complete question objects of an answer cut off by the token cap:
+/// from the start of the `questions` array (or the first `[`), every object
+/// that closes before the cut.
+fn salvage_questions(text: &str) -> Vec<Value> {
+    let start = text
+        .find("\"questions\"")
+        .and_then(|key| text[key..].find('[').map(|open| key + open))
+        .or_else(|| text.find('['));
+    let Some(open) = start else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
+    let mut cursor = open + 1;
+    while let Some(offset) = text[cursor..].find(|c: char| !c.is_whitespace() && c != ',') {
+        let at = cursor + offset;
+        if !text[at..].starts_with('{') {
+            break;
+        }
+        let Some(end) = balanced_end(text, at) else {
+            break;
+        };
+        match serde_json::from_str::<Value>(&text[at..end]) {
+            Ok(item) => items.push(item),
+            Err(_) => break,
+        }
+        cursor = end;
+    }
+    items
+}
+
+/// Layer 3 of `docs/TRD.md` 6.14 for the generate answer, tolerant per
+/// question (temuan 2026-12-09, F): the root may be `{"questions": [...]}` or
+/// a bare array, unknown fields are ignored, `answer_index` may be a number
+/// in a string, and one broken item never drops the others. Limits on single
+/// questions are checked by `check_drafts`.
+pub fn parse_questions(text: &str) -> ParsedQuestions {
+    let whole = extract_json(text)
+        .as_ref()
+        .and_then(question_items)
+        .filter(|items| !items.is_empty())
+        .cloned();
+    // Nothing whole to read: the answer was cut off (or broken), so keep the
+    // question objects that did close.
+    let (items, salvaged) = match whole {
+        Some(items) => (items, false),
+        None => {
+            let items = salvage_questions(&without_think_blocks(text));
+            let salvaged = !items.is_empty();
+            (items, salvaged)
+        }
+    };
     let max = usize::try_from(QUESTION_COUNT_MAX).unwrap_or(usize::MAX);
-    if set.questions.is_empty() || set.questions.len() > max {
-        return Err(SchemaMismatch);
+    let mut parsed = ParsedQuestions {
+        salvaged,
+        ..ParsedQuestions::default()
+    };
+    for item in items.iter().take(max) {
+        match lenient_question(item) {
+            Some(question) => parsed.questions.push(question),
+            None => parsed.malformed += 1,
+        }
     }
-    Ok(set)
+    parsed
 }
 
-/// Layer 3 for the relevance answer.
+/// Layer 3 for the relevance answer: `verdict` and `reason` are required and
+/// checked against the limits; unknown fields are ignored.
 pub fn parse_relevance(text: &str) -> Result<RelevanceOutput, SchemaMismatch> {
-    serde_json::from_str::<RelevanceOutput>(unfenced(text))
+    let value = extract_json(text).ok_or(SchemaMismatch)?;
+    serde_json::from_value::<RelevanceOutput>(value)
         .map_err(|_| SchemaMismatch)?
         .validate()
+}
+
+/// Kept for callers that want the whole set at once (`ai-eval`).
+pub fn question_set(parsed: &ParsedQuestions) -> AiQuestionSet {
+    AiQuestionSet {
+        questions: parsed.questions.clone(),
+    }
 }
 
 #[cfg(test)]
@@ -493,32 +708,103 @@ mod tests {
         );
     }
 
+    fn count(text: &str) -> usize {
+        parse_questions(text).questions.len()
+    }
+
     #[test]
-    fn parse_questions_accepts_the_schema_shape_only() {
+    fn parse_questions_reads_the_schema_shape_and_its_near_misses() {
         let ok = r#"{"questions":[{"text":"a","options":["x","y","z"],"answer_index":2}]}"#;
-        assert_eq!(parse_questions(ok).expect("valid").questions.len(), 1);
-        let fenced = format!("```json\n{ok}\n```");
-        assert!(parse_questions(&fenced).is_ok());
-        assert!(parse_questions(&format!("```\n{ok}\n```")).is_ok());
-        for bad in [
-            "Tentu, berikut soalnya:",
-            "",
-            r#"{"questions":[]}"#,
-            r#"{"questions":[{"text":"a","options":["x","y","z"]}]}"#,
+        assert_eq!(count(ok), 1);
+        assert_eq!(count(&format!("```json\n{ok}\n```")), 1);
+        assert_eq!(count(&format!("```\n{ok}\n```")), 1);
+        // Near misses a model produces (temuan 2026-12-09, F).
+        for near in [
+            r#"[{"text":"a","options":["x","y","z"],"answer_index":0}]"#,
             r#"{"questions":[{"text":"a","options":["x","y","z"],"answer_index":0,"hint":"h"}]}"#,
-            r#"{"questions":[{"text":"a","options":["x","y","z"],"answer_index":"0"}]}"#,
-            r#"{"questions":[{"text":"a","options":["x","y","z"],"answer_index":1.5}]}"#,
+            r#"{"questions":[{"text":"a","options":["x","y","z"],"answer_index":"1"}]}"#,
+            r#"{"questions":[{"text":"a","options":["x","y","z"],"answer_index":1.0}]}"#,
+            r#"{"soal":[{"text":"a","options":["x","y","z"],"answer_index":0}],"note":"n"}"#,
+            r#"{"questions":[{"text":"a","options":["x","y","z"],"answer_index":0}],"note":"n"}"#,
         ] {
-            assert_eq!(parse_questions(bad), Err(SchemaMismatch), "{bad}");
+            let parsed = parse_questions(near);
+            assert_eq!(parsed.questions.len(), 1, "{near}");
+            assert_eq!(parsed.malformed, 0, "{near}");
+        }
+        for nothing in ["Tentu, berikut soalnya:", "", r#"{"questions":[]}"#, "[]"] {
+            assert_eq!(
+                parse_questions(nothing),
+                ParsedQuestions::default(),
+                "{nothing}"
+            );
         }
         let too_many = json!({
             "questions": vec![json!({"text":"a","options":["x","y","z"],"answer_index":0}); 51]
         });
-        assert_eq!(parse_questions(&too_many.to_string()), Err(SchemaMismatch));
+        assert_eq!(count(&too_many.to_string()), 50);
     }
 
     #[test]
-    fn parse_relevance_accepts_the_schema_shape_only() {
+    fn one_broken_question_never_drops_the_others() {
+        let text = r#"{"questions":[
+            {"text":"baik","options":["x","y","z"],"answer_index":0},
+            {"text":"tanpa kunci","options":["x","y","z"]},
+            {"text":"kunci pecahan","options":["x","y","z"],"answer_index":1.5},
+            {"text":"opsi objek","options":[{"t":"x"},"y","z"],"answer_index":0},
+            "bukan objek",
+            {"text":"baik juga","options":["x","y","z"],"answer_index":"2"}
+        ]}"#;
+        let parsed = parse_questions(text);
+        let bodies: Vec<&str> = parsed.questions.iter().map(|q| q.text.as_str()).collect();
+        assert_eq!(bodies, ["baik", "baik juga"]);
+        assert_eq!(parsed.questions[1].answer_index, 2);
+        assert_eq!(parsed.malformed, 4);
+        assert!(!parsed.salvaged);
+    }
+
+    #[test]
+    fn complete_questions_are_salvaged_from_a_cut_off_answer() {
+        let text = r#"{"questions":[{"text":"satu","options":["x","y","z"],"answer_index":0},{"text":"dua {kurung}","options":["x","y","z"],"answer_index":1},{"text":"tig"#;
+        let parsed = parse_questions(text);
+        assert!(parsed.salvaged);
+        let bodies: Vec<&str> = parsed.questions.iter().map(|q| q.text.as_str()).collect();
+        assert_eq!(bodies, ["satu", "dua {kurung}"]);
+        // Cut before the first question closed: nothing to salvage.
+        let early = parse_questions(r#"{"questions":[{"text":"sat"#);
+        assert_eq!(early, ParsedQuestions::default());
+    }
+
+    /// Informatika questions quote code: fences and braces inside strings
+    /// must not cut the JSON apart (temuan 2026-12-09, G).
+    #[test]
+    fn code_inside_question_text_survives_extraction() {
+        let text = json!({ "questions": [{
+            "text": "Apa keluaran kode berikut?\n```python\nd = {\"a\": [1, 2]}\nprint(d)\n```",
+            "options": ["{'a': [1, 2]}", "[1, 2]", "a", "Error"],
+            "answer_index": 0
+        }]})
+        .to_string();
+        let parsed = parse_questions(&text);
+        assert_eq!(parsed.questions.len(), 1);
+        assert!(parsed.questions[0].text.contains("```python"));
+        // The same answer wrapped in a fence of its own.
+        assert_eq!(count(&format!("```json\n{text}\n```")), 1);
+    }
+
+    #[test]
+    fn think_blocks_are_skipped() {
+        let ok = r#"{"questions":[{"text":"a","options":["x","y","z"],"answer_index":0}]}"#;
+        for text in [
+            format!("<think>Saya pikir {{ dulu [</think>\n{ok}"),
+            format!("<think>a</think><think>b</think>{ok}"),
+            format!("rencana: {{ [ </think>{ok}"),
+        ] {
+            assert_eq!(count(&text), 1, "{text}");
+        }
+    }
+
+    #[test]
+    fn parse_relevance_needs_the_schema_fields() {
         let ok = r#"{"verdict":"irrelevant","reason":"Bukan materi Matematika","suggestions":["Aljabar"]}"#;
         assert_eq!(
             parse_relevance(ok).expect("valid").verdict,
@@ -530,7 +816,6 @@ mod tests {
         for bad in [
             "bukan json",
             r#"{"verdict":"relevant","reason":"r","suggestions":null}"#,
-            r#"{"verdict":"relevant","reason":"r","note":"x"}"#,
             r#"{"verdict":"relevant","reason":"","suggestions":[]}"#,
             r#"{"verdict":"relevant","suggestions":[]}"#,
             r#"{"verdict":"ya","reason":"r","suggestions":[]}"#,
@@ -551,9 +836,11 @@ mod tests {
         ] {
             assert!(parse_relevance(&text).is_ok(), "{text}");
         }
-        // Still strict: two objects or an unknown field inside prose fail.
-        assert!(parse_relevance(&format!("{body} lalu {body}")).is_err());
+        // Unknown fields are ignored; the first value that parses is used.
+        assert!(parse_relevance(&format!("{body} lalu {body}")).is_ok());
         let extra = r#"Jawab: {"verdict":"relevant","reason":"r","suggestions":[],"x":1}"#;
-        assert!(parse_relevance(extra).is_err());
+        assert!(parse_relevance(extra).is_ok());
+        let thought = format!("<think>{{\"verdict\": salah</think>{body}");
+        assert!(parse_relevance(&thought).is_ok());
     }
 }

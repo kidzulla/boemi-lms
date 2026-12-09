@@ -110,8 +110,9 @@ pub struct Config {
     /// Empty = the app still starts; AI test and save answer
     /// `AI_SECRET_KEY_MISSING`.
     pub ai_secret_key: Option<String>,
-    /// `AI_TIMEOUT_SECONDS`: budget of one generate request (S18). The
-    /// connection test has its own fixed 15 seconds.
+    /// `AI_TIMEOUT_SECONDS`: budget of one provider call of a generate
+    /// request; the whole request gets five of these, at most 15 minutes.
+    /// The connection test has its own fixed 15 seconds.
     pub ai_timeout_seconds: u64,
     /// `AI_MAX_CONCURRENT`: provider calls at once per installation (S18).
     pub ai_max_concurrent: usize,
@@ -174,7 +175,7 @@ impl Config {
             update_check_url: optional("UPDATE_CHECK_URL"),
             login_rate_limit_per_minute: parse_or("LOGIN_RATE_LIMIT_PER_MINUTE", 0)?,
             ai_secret_key: optional("AI_SECRET_KEY"),
-            ai_timeout_seconds: parse_or("AI_TIMEOUT_SECONDS", 120)?,
+            ai_timeout_seconds: parse_or("AI_TIMEOUT_SECONDS", 180)?,
             ai_max_concurrent: parse_or("AI_MAX_CONCURRENT", 4)?,
             ai_fake_provider: parse_or("AI_FAKE_PROVIDER", false)?,
             ai_base_url_override: None,

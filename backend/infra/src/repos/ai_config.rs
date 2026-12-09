@@ -26,6 +26,9 @@ pub struct AiConfigRow {
     pub verified_at: OffsetDateTime,
     pub last_error_code: Option<String>,
     pub last_error_at: Option<OffsetDateTime>,
+    /// Request shape the model last accepted (`provider::OutputMode` label);
+    /// `None` = not known yet.
+    pub verified_mode: Option<String>,
     pub updated_at: OffsetDateTime,
 }
 
@@ -38,7 +41,7 @@ pub async fn find(exec: impl PgExecutor<'_>) -> Result<Option<AiConfigRow>, sqlx
                   c.enabled, c.consented_at,
                   c.consented_by, u.full_name AS "consented_by_name?",
                   c.verified_fingerprint, c.verified_at, c.last_error_code,
-                  c.last_error_at, c.updated_at
+                  c.last_error_at, c.verified_mode, c.updated_at
            FROM ai_config c
            LEFT JOIN users u ON u.id = c.consented_by
            WHERE c.id = 1"#
@@ -79,6 +82,7 @@ pub struct AiConfigUpsert<'a> {
     pub verified_at: OffsetDateTime,
     pub last_error_code: Option<&'a str>,
     pub last_error_at: Option<OffsetDateTime>,
+    pub verified_mode: Option<&'a str>,
 }
 
 pub async fn upsert(
@@ -92,9 +96,9 @@ pub async fn upsert(
                id, provider, base_url, model, api_key_ciphertext, api_key_hint, key_version,
                daily_limit, max_questions_per_request, monthly_token_limit,
                enabled, consented_at, consented_by, verified_fingerprint, verified_at,
-               last_error_code, last_error_at, updated_at, updated_by)
+               last_error_code, last_error_at, verified_mode, updated_at, updated_by)
            VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-                   $16, $17, $18)
+                   $16, $17, $18, $19)
            ON CONFLICT (id) DO UPDATE SET
                provider = EXCLUDED.provider,
                base_url = EXCLUDED.base_url,
@@ -112,6 +116,7 @@ pub async fn upsert(
                verified_at = EXCLUDED.verified_at,
                last_error_code = EXCLUDED.last_error_code,
                last_error_at = EXCLUDED.last_error_at,
+               verified_mode = EXCLUDED.verified_mode,
                updated_at = EXCLUDED.updated_at,
                updated_by = EXCLUDED.updated_by"#,
         row.provider,
@@ -130,6 +135,7 @@ pub async fn upsert(
         row.verified_at,
         row.last_error_code,
         row.last_error_at,
+        row.verified_mode,
         now,
         updated_by,
     )
@@ -161,17 +167,23 @@ pub async fn set_enabled(
 ///
 /// Conditional on the fingerprint that was tested, so a save that lands in
 /// between is never stamped with a test of the previous connection.
+///
+/// `verified_mode` is the request shape the probe proved; `None` (the test
+/// only listed models) keeps the stored one.
 pub async fn mark_verified(
     exec: impl PgExecutor<'_>,
     tested_fingerprint: &[u8],
+    verified_mode: Option<&str>,
     now: OffsetDateTime,
 ) -> Result<(), sqlx::Error> {
     sqlx::query!(
         "UPDATE ai_config
-         SET verified_at = $1, last_error_code = NULL, last_error_at = NULL
+         SET verified_at = $1, last_error_code = NULL, last_error_at = NULL,
+             verified_mode = COALESCE($3, verified_mode)
          WHERE id = 1 AND verified_fingerprint = $2",
         now,
         tested_fingerprint,
+        verified_mode,
     )
     .execute(exec)
     .await?;
@@ -193,6 +205,24 @@ pub async fn mark_error(
          WHERE id = 1 AND verified_fingerprint = $3",
         error_code,
         now,
+        fingerprint,
+    )
+    .execute(exec)
+    .await?;
+    Ok(())
+}
+
+/// A generate call found the request shape the model accepts now (it
+/// differed from the stored one). Conditional on the fingerprint the request
+/// ran with, like [`mark_error`].
+pub async fn set_verified_mode(
+    exec: impl PgExecutor<'_>,
+    fingerprint: &[u8],
+    verified_mode: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query!(
+        "UPDATE ai_config SET verified_mode = $1 WHERE id = 1 AND verified_fingerprint = $2",
+        verified_mode,
         fingerprint,
     )
     .execute(exec)

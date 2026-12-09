@@ -1737,7 +1737,7 @@ export interface components {
          *     The provider's own error body is never forwarded, only this code.
          * @enum {string}
          */
-        ConnectionFailure: "invalid_key" | "quota_exceeded" | "unreachable" | "not_openai_compatible" | "timeout" | "model_not_found";
+        ConnectionFailure: "invalid_key" | "quota_exceeded" | "unreachable" | "not_openai_compatible" | "timeout" | "model_not_found" | "model_unsupported";
         CreateClassRequest: {
             /**
              * @description Format `YYYY/YYYY+1`.
@@ -2236,7 +2236,7 @@ export interface components {
          *     Fixed codes only: the provider's own error text never gets here.
          * @enum {string}
          */
-        GenerationErrorCode: "invalid_output" | "provider_error" | "timeout" | "interrupted" | "confirmation_expired";
+        GenerationErrorCode: "invalid_output" | "provider_error" | "config_error" | "timeout" | "interrupted" | "confirmation_expired";
         /**
          * @description Satu permintaan generate. Kegagalan provider, waktu habis, dan topik tidak
          *     relevan tampil di sini sebagai `status` + `error_code`, bukan kode HTTP.

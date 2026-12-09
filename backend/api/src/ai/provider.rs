@@ -2,12 +2,21 @@
 //! Gemini through its compatible endpoint, Custom), plus an in-process fake
 //! for E2E (`AI_FAKE_PROVIDER`, development only).
 //!
-//! S16 only needs the connection test: list the models and probe one model
-//! with a minimal request. S18 adds generation to the same trait.
+//! Every adapter negotiates the request shape instead of keeping a list of
+//! model names: it tries the strongest [`OutputMode`] first (structured
+//! output) and steps down one rung whenever the provider answers `400`
+//! without a known cause (key, balance, model). The prompt always carries
+//! the schema too, and the server validates every answer, so a weaker mode
+//! only loses a guarantee, never correctness. Only required parameters are
+//! sent: no sampling settings, no `thinking`, no assistant prefill.
 //!
-//! The provider's error body is read only to pick a fixed
-//! [`ConnectionFailure`]; it is never returned, stored, or logged
-//! (`docs/TRD.md` 7).
+//! The connection test runs the same ladder with a tiny schema, so a model
+//! that passes the test can generate (`docs/TRD.md` 6.14).
+//!
+//! The provider's error body is read to pick a fixed [`ConnectionFailure`]
+//! and is never returned or stored. Only its `error.type` and a shortened
+//! `error.message` reach the log, with the API key and anything shaped like
+//! a key masked (`docs/TRD.md` 7); the raw body is never logged.
 
 use std::{future::Future, time::Duration};
 
@@ -27,10 +36,27 @@ use super::{
 pub const ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
 pub const OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 pub const GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta/openai";
+/// Structured output (`output_config.format`) needs no newer version or beta
+/// header than this one.
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// Longest model list returned to the browser.
 const MAX_MODELS: usize = 500;
-const PROBE_PROMPT: &str = "ping";
+/// The connection test is a tiny generate call: this prompt, this schema.
+const PROBE_PROMPT: &str = "Balas hanya dengan JSON berikut, tanpa teks lain: {\"ok\": true}\n\
+                            Skema JSON: {\"type\":\"object\",\"properties\":{\"ok\":{\"type\":\"boolean\"}},\
+                            \"required\":[\"ok\"],\"additionalProperties\":false}";
+const PROBE_SCHEMA_NAME: &str = "uji-koneksi";
+/// Output cap of the probe. Thinking may be always on, so a cap of 1 is not
+/// guaranteed to be accepted; a cut-off answer still proves the shape.
+const PROBE_MAX_TOKENS: u32 = 16;
+/// Longest provider `error.message` written to the log.
+const MAX_LOGGED_MESSAGE: usize = 300;
+/// Name of the tool the tool rungs of the Anthropic ladder offer.
+const ANSWER_TOOL: &str = "kirim_jawaban";
+/// Wire-format description of that tool. The prompt itself stays the one
+/// versioned template (ADR-23); only the tool definition says to call it.
+const ANSWER_TOOL_DESCRIPTION: &str =
+    "Kirim jawaban dalam bentuk terstruktur. Selalu panggil tool ini untuk menjawab.";
 
 pub type ProviderResult<T> = Result<T, ConnectionFailure>;
 
@@ -40,21 +66,122 @@ pub trait AiProvider {
     /// Custom); the super admin types the model name instead (FR-79).
     fn list_models(&self) -> impl Future<Output = ProviderResult<Option<Vec<String>>>> + Send;
 
-    /// Smallest possible request with `model`, proving key, balance, and
-    /// model name together.
-    fn probe(&self, model: &str) -> impl Future<Output = ProviderResult<()>> + Send;
+    /// A tiny generate call with `model`, through the same ladder as
+    /// [`Self::generate`]: proves key, balance, model name, and a request
+    /// shape together, and returns that shape.
+    fn probe(&self, model: &str) -> impl Future<Output = ProviderResult<OutputMode>> + Send;
 
     /// One structured-output call (S18): the filled template plus the JSON
     /// schema the answer must follow. The same prompt and schema go to every
-    /// adapter (ADR-23); only the wire format differs.
+    /// adapter (ADR-23); only the wire format differs. Starts at
+    /// `request.mode` when it is known, and reports the mode that answered.
     fn generate(
         &self,
         request: &GenerateRequest<'_>,
     ) -> impl Future<Output = Result<GenerateOutput, GenerateError>> + Send;
 }
 
-/// Name of the single tool the Anthropic adapter forces the model to call.
-const ANSWER_TOOL: &str = "kirim_jawaban";
+/// How `max_tokens` is named on an OpenAI-compatible endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenField {
+    MaxTokens,
+    /// OpenAI reasoning models and newer chat models.
+    MaxCompletionTokens,
+}
+
+impl TokenField {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::MaxTokens => "max_tokens",
+            Self::MaxCompletionTokens => "max_completion_tokens",
+        }
+    }
+}
+
+/// One request shape. Stored as its label in `ai_config.verified_mode`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputMode {
+    /// `output_config.format` with the JSON schema.
+    AnthropicStructured,
+    /// One tool the model is forced to call (`tool_choice: tool`); older
+    /// models. Newer ones answer this with 400.
+    AnthropicForcedTool,
+    /// The same tool without `tool_choice` (auto).
+    AnthropicAutoTool,
+    /// No tool, no format: JSON read from the text.
+    AnthropicPrompt,
+    /// `response_format: json_schema` (strict structured output).
+    OpenAiSchema(TokenField),
+    /// `response_format: json_object`.
+    OpenAiObject(TokenField),
+    /// No `response_format`.
+    OpenAiPrompt(TokenField),
+    /// `AI_FAKE_PROVIDER`: structured answers.
+    FakeStructured,
+    /// `AI_FAKE_PROVIDER`: the structured mode "was refused".
+    FakePrompt,
+}
+
+/// Anthropic rungs, strongest first.
+const ANTHROPIC_LADDER: [OutputMode; 4] = [
+    OutputMode::AnthropicStructured,
+    OutputMode::AnthropicForcedTool,
+    OutputMode::AnthropicAutoTool,
+    OutputMode::AnthropicPrompt,
+];
+
+/// OpenAI-compatible rungs, strongest first. Each format is tried with both
+/// names of the token cap, because the error text that names the field is
+/// not the same on every endpoint.
+const OPENAI_LADDER: [OutputMode; 6] = [
+    OutputMode::OpenAiSchema(TokenField::MaxTokens),
+    OutputMode::OpenAiSchema(TokenField::MaxCompletionTokens),
+    OutputMode::OpenAiObject(TokenField::MaxTokens),
+    OutputMode::OpenAiObject(TokenField::MaxCompletionTokens),
+    OutputMode::OpenAiPrompt(TokenField::MaxTokens),
+    OutputMode::OpenAiPrompt(TokenField::MaxCompletionTokens),
+];
+
+const ALL_MODES: [OutputMode; 12] = [
+    ANTHROPIC_LADDER[0],
+    ANTHROPIC_LADDER[1],
+    ANTHROPIC_LADDER[2],
+    ANTHROPIC_LADDER[3],
+    OPENAI_LADDER[0],
+    OPENAI_LADDER[1],
+    OPENAI_LADDER[2],
+    OPENAI_LADDER[3],
+    OPENAI_LADDER[4],
+    OPENAI_LADDER[5],
+    OutputMode::FakeStructured,
+    OutputMode::FakePrompt,
+];
+
+impl OutputMode {
+    pub const fn as_str(self) -> &'static str {
+        use TokenField::{MaxCompletionTokens as Completion, MaxTokens as Max};
+        match self {
+            Self::AnthropicStructured => "anthropic.structured",
+            Self::AnthropicForcedTool => "anthropic.forced_tool",
+            Self::AnthropicAutoTool => "anthropic.auto_tool",
+            Self::AnthropicPrompt => "anthropic.prompt",
+            Self::OpenAiSchema(Max) => "openai.json_schema",
+            Self::OpenAiSchema(Completion) => "openai.json_schema.max_completion_tokens",
+            Self::OpenAiObject(Max) => "openai.json_object",
+            Self::OpenAiObject(Completion) => "openai.json_object.max_completion_tokens",
+            Self::OpenAiPrompt(Max) => "openai.prompt",
+            Self::OpenAiPrompt(Completion) => "openai.prompt.max_completion_tokens",
+            Self::FakeStructured => "fake.structured",
+            Self::FakePrompt => "fake.prompt",
+        }
+    }
+
+    /// `None` for a label this version does not know (written by another
+    /// version): the adapter then starts at its strongest rung.
+    pub fn parse(label: &str) -> Option<Self> {
+        ALL_MODES.into_iter().find(|mode| mode.as_str() == label)
+    }
+}
 
 /// What one generate or relevance call sends.
 #[derive(Debug, Clone, Copy)]
@@ -69,6 +196,8 @@ pub struct GenerateRequest<'a> {
     pub max_tokens: u32,
     /// Budget of this single HTTP call.
     pub timeout: Duration,
+    /// The shape that worked last time; `None` starts at the strongest.
+    pub mode: Option<OutputMode>,
 }
 
 /// Tokens the provider reported for one call.
@@ -86,6 +215,8 @@ pub struct GenerateOutput {
     pub usage: Usage,
     /// The provider stopped at the output token cap, so the answer is cut off.
     pub truncated: bool,
+    /// The request shape that produced this answer.
+    pub mode: OutputMode,
 }
 
 /// Why a generate call produced no answer. Carries no provider text.
@@ -93,23 +224,21 @@ pub struct GenerateOutput {
 pub enum GenerateError {
     /// Worth another try (`docs/TRD.md` 6.14, Coba ulang).
     Transient { retry_after: Option<Duration> },
-    /// Key, balance, or model: the configuration needs the super admin.
+    /// Key, balance, model, or a model that refuses every request shape:
+    /// the configuration needs the super admin.
     Permanent(ConnectionFailure),
-    /// The provider refused this request for another reason.
+    /// The provider refused this request for another reason (including a
+    /// safety refusal of the model).
     Rejected,
 }
 
-/// Like [`send`], with a per-call timeout and the `Retry-After` header.
-/// Transport failures (including a timeout of this call) are transient.
-async fn send_timed(
-    request: RequestBuilder,
-    timeout: Duration,
-) -> Result<(StatusCode, Option<Duration>, Vec<u8>), GenerateError> {
-    let transient = |err: reqwest::Error| {
-        transport_failure(err);
-        GenerateError::Transient { retry_after: None }
-    };
-    let response = request.timeout(timeout).send().await.map_err(transient)?;
+/// Status, `Retry-After`, and size-limited body of one call.
+type RawAnswer = (StatusCode, Option<Duration>, Vec<u8>);
+
+/// Sends the request and reads the answer, leaving transport errors to the
+/// caller (a generate call and a connection test map them differently).
+async fn send_raw(request: RequestBuilder) -> Result<RawAnswer, reqwest::Error> {
+    let response = request.send().await?;
     let status = response.status();
     let retry_after = response
         .headers()
@@ -117,17 +246,86 @@ async fn send_timed(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse::<u64>().ok())
         .map(Duration::from_secs);
-    let body = read_limited(response).await.map_err(transient)?;
+    let body = read_limited(response).await?;
     Ok((status, retry_after, body))
 }
 
-/// Maps a non-success answer of a generate call. Only the status and the
-/// chosen class are logged, never the body (`docs/TRD.md` 7).
-fn classify_generate(
+/// A transport failure of a generate call (including its own timeout) is
+/// transient.
+fn transient(err: reqwest::Error) -> GenerateError {
+    transport_failure(err);
+    GenerateError::Transient { retry_after: None }
+}
+
+/// `error.type` (or `code` / `status`) and `error.message` of a provider
+/// error body, for the log only. The key and key-shaped words are masked
+/// and the message is cut to [`MAX_LOGGED_MESSAGE`] characters.
+fn provider_error_summary(body: &[u8], key: &str) -> (String, String) {
+    let value: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    let error = value.get("error").unwrap_or(&value);
+    let string = |field: &str| error.get(field).and_then(Value::as_str);
+    let kind = ["type", "code", "status"]
+        .iter()
+        .find_map(|field| string(field))
+        .unwrap_or("");
+    let message = redact(string("message").unwrap_or(""), key);
+    let message = if message.chars().count() > MAX_LOGGED_MESSAGE {
+        let mut cut: String = message.chars().take(MAX_LOGGED_MESSAGE).collect();
+        cut.push('…');
+        cut
+    } else {
+        message
+    };
+    (redact(kind, key), message)
+}
+
+/// Masks the key itself and every word that looks like a credential.
+fn redact(text: &str, key: &str) -> String {
+    const MASK: &str = "[disembunyikan]";
+    let text = if key.len() >= 8 {
+        text.replace(key, MASK)
+    } else {
+        text.to_owned()
+    };
+    let is_word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+    let looks_like_secret = |word: &str| {
+        let lower = word.to_ascii_lowercase();
+        let prefixed = ["sk-", "sk_", "aiza", "key-", "xai-", "gsk_"]
+            .iter()
+            .any(|prefix| lower.starts_with(prefix));
+        let long_mixed = word.len() >= 32
+            && word.chars().any(|c| c.is_ascii_digit())
+            && word.chars().any(|c| c.is_ascii_alphabetic());
+        (prefixed && word.len() >= 8) || long_mixed
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        if looks_like_secret(word) {
+            out.push_str(MASK);
+        } else {
+            out.push_str(word);
+        }
+        word.clear();
+    };
+    for c in text.chars() {
+        if is_word(c) {
+            word.push(c);
+        } else {
+            flush(&mut word, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
+/// Class of a non-success generate answer, without logging it.
+fn generate_class(
     status: StatusCode,
     retry_after: Option<Duration>,
     body: &[u8],
-) -> GenerateError {
+) -> (GenerateError, &'static str) {
     let text = error_text(body);
     let mentions = |needles: &[&str]| needles.iter().any(|needle| text.contains(needle));
     let billing = mentions(&[
@@ -147,15 +345,33 @@ fn classify_generate(
     ]);
     // A 404 names the model in its text when the model is what is missing.
     let model = model || (status == StatusCode::NOT_FOUND && text.contains("model"));
-    let class = classify_failure(status.as_u16(), billing, auth, model);
-    let (error, label) = match class {
+    match classify_failure(status.as_u16(), billing, auth, model) {
         FailureClass::Transient => (GenerateError::Transient { retry_after }, "transient"),
         FailureClass::Permanent(failure) => (GenerateError::Permanent(failure), failure.as_str()),
         FailureClass::Rejected => (GenerateError::Rejected, "rejected"),
-    };
+    }
+}
+
+/// `true` for a `400` that names no known cause: the request shape may be
+/// what the model refuses, so the ladder steps down.
+fn shape_refused(answer: &RawAnswer) -> bool {
+    let (status, retry_after, body) = answer;
+    *status == StatusCode::BAD_REQUEST
+        && generate_class(*status, *retry_after, body).0 == GenerateError::Rejected
+}
+
+/// Maps a non-success answer of a generate call and logs the status, the
+/// mode, the chosen class, and the masked `error.type` / `error.message`.
+fn classify_generate(answer: &RawAnswer, mode: OutputMode, key: &str) -> GenerateError {
+    let (status, retry_after, body) = answer;
+    let (error, label) = generate_class(*status, *retry_after, body);
+    let (error_type, error_message) = provider_error_summary(body, key);
     tracing::warn!(
         status = status.as_u16(),
+        mode = mode.as_str(),
         class = label,
+        error_type,
+        error_message,
         "provider AI menolak permintaan generate"
     );
     error
@@ -170,73 +386,6 @@ fn token_count(usage: &Value, field: &str) -> i64 {
             0
         }
     }
-}
-
-/// Reads the forced tool call (or plain text) and the usage of an Anthropic
-/// Messages answer. A body in another shape yields empty text, which then
-/// fails schema validation like any other malformed answer.
-fn anthropic_output(body: &[u8]) -> GenerateOutput {
-    let value: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-    let blocks = value.get("content").and_then(Value::as_array);
-    let tool_input = blocks.and_then(|blocks| {
-        blocks
-            .iter()
-            .find(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
-            .and_then(|block| block.get("input"))
-    });
-    let text = match tool_input {
-        Some(input) => input.to_string(),
-        None => blocks
-            .map(|blocks| {
-                blocks
-                    .iter()
-                    .filter_map(|block| block.get("text").and_then(Value::as_str))
-                    .collect::<String>()
-            })
-            .unwrap_or_default(),
-    };
-    let usage = value.get("usage").unwrap_or(&Value::Null);
-    GenerateOutput {
-        text,
-        usage: Usage {
-            input_tokens: token_count(usage, "input_tokens"),
-            output_tokens: token_count(usage, "output_tokens"),
-        },
-        truncated: value.get("stop_reason").and_then(Value::as_str) == Some("max_tokens"),
-    }
-}
-
-/// Reads `choices[0].message.content` and the usage of a chat completion.
-fn openai_output(body: &[u8]) -> GenerateOutput {
-    let value: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-    let text = value
-        .pointer("/choices/0/message/content")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let usage = value.get("usage").unwrap_or(&Value::Null);
-    GenerateOutput {
-        text,
-        usage: Usage {
-            input_tokens: token_count(usage, "prompt_tokens"),
-            output_tokens: token_count(usage, "completion_tokens"),
-        },
-        truncated: value
-            .pointer("/choices/0/finish_reason")
-            .and_then(Value::as_str)
-            == Some("length"),
-    }
-}
-
-/// How an OpenAI-compatible endpoint is asked for JSON, strongest first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum JsonMode {
-    /// `response_format: json_schema` (structured output).
-    Schema,
-    /// `response_format: json_object`; the schema is only in the prompt.
-    Object,
-    /// No `response_format` at all.
-    PromptOnly,
 }
 
 /// Sends the request and returns status + size-limited body. Transport
@@ -281,8 +430,9 @@ fn error_text(body: &[u8]) -> String {
         .join(" ")
 }
 
-/// Maps a non-success provider response to the fixed reason catalogue.
-fn classify(status: StatusCode, body: &[u8], probing: bool) -> ConnectionFailure {
+/// Maps a non-success provider response to the fixed reason catalogue and
+/// logs the status, the reason, and the masked `error.type` / `error.message`.
+fn classify(status: StatusCode, body: &[u8], probing: bool, key: &str) -> ConnectionFailure {
     let text = error_text(body);
     let mentions = |needles: &[&str]| needles.iter().any(|needle| text.contains(needle));
     let billing = mentions(&[
@@ -306,9 +456,12 @@ fn classify(status: StatusCode, body: &[u8], probing: bool) -> ConnectionFailure
         400 | 422 if probing && mentions(&["model"]) => ConnectionFailure::ModelNotFound,
         _ => ConnectionFailure::Unreachable,
     };
+    let (error_type, error_message) = provider_error_summary(body, key);
     tracing::warn!(
         status = status.as_u16(),
         reason = failure.as_str(),
+        error_type,
+        error_message,
         "provider AI menolak permintaan"
     );
     failure
@@ -352,6 +505,168 @@ fn is_text_model(id: &str) -> bool {
     !NOT_TEXT.iter().any(|marker| lower.contains(marker))
 }
 
+fn probe_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ok"],
+        "properties": { "ok": { "type": "boolean" } },
+    })
+}
+
+/// The wire side of one HTTP adapter; the ladder itself is shared.
+trait HttpAdapter: Sync {
+    /// Rungs, strongest first.
+    fn ladder(&self) -> &'static [OutputMode];
+    fn key(&self) -> &str;
+    /// The request for one rung, without its timeout.
+    fn build(&self, request: &GenerateRequest<'_>, mode: OutputMode) -> RequestBuilder;
+    /// Reads a 2xx answer. A safety refusal is [`GenerateError::Rejected`],
+    /// never an empty success.
+    fn output(&self, body: &[u8], mode: OutputMode) -> Result<GenerateOutput, GenerateError>;
+    /// A 2xx probe answer is in this API's shape.
+    fn accepts(&self, body: &[u8]) -> bool;
+    /// Reason for a 2xx probe answer in another shape.
+    fn foreign_shape(&self) -> ConnectionFailure;
+    /// Reason for a probe that ended on a non-success answer.
+    fn probe_failure(&self, status: StatusCode, body: &[u8]) -> ConnectionFailure {
+        classify(status, body, true, self.key())
+    }
+    /// A rung the refusal itself points to, before the ladder order.
+    fn hint(&self, _current: OutputMode, _body: &[u8]) -> Option<OutputMode> {
+        None
+    }
+}
+
+/// How the ladder ended.
+struct LadderEnd {
+    mode: OutputMode,
+    answer: RawAnswer,
+    /// Every rung was refused with an unexplained 400.
+    exhausted: bool,
+}
+
+/// Runs the ladder from `request.mode` (or the strongest rung) until an
+/// answer that is not an unexplained 400. Starting mid-ladder, a refusal goes
+/// back to the rungs above too, so a model that changed behaviour is found
+/// again.
+async fn run_ladder<A: HttpAdapter>(
+    adapter: &A,
+    request: &GenerateRequest<'_>,
+    timeout: Option<Duration>,
+) -> Result<LadderEnd, reqwest::Error> {
+    let ladder = adapter.ladder();
+    let mut mode = request
+        .mode
+        .filter(|mode| ladder.contains(mode))
+        .unwrap_or(ladder[0]);
+    let mut tried: Vec<OutputMode> = Vec::with_capacity(ladder.len());
+    loop {
+        tried.push(mode);
+        let builder = adapter.build(request, mode);
+        let builder = match timeout {
+            Some(timeout) => builder.timeout(timeout),
+            None => builder,
+        };
+        let answer = send_raw(builder).await?;
+        if !shape_refused(&answer) {
+            return Ok(LadderEnd {
+                mode,
+                answer,
+                exhausted: false,
+            });
+        }
+        let position = ladder.iter().position(|m| *m == mode).unwrap_or(0);
+        let next = adapter
+            .hint(mode, &answer.2)
+            .into_iter()
+            .chain(ladder[position + 1..].iter().copied())
+            .chain(ladder[..position].iter().copied())
+            .find(|candidate| !tried.contains(candidate));
+        let (error_type, error_message) = provider_error_summary(&answer.2, adapter.key());
+        tracing::warn!(
+            status = answer.0.as_u16(),
+            mode = mode.as_str(),
+            next_mode = next.map(OutputMode::as_str),
+            error_type,
+            error_message,
+            "provider AI menolak bentuk permintaan"
+        );
+        match next {
+            Some(next) => mode = next,
+            None => {
+                return Ok(LadderEnd {
+                    mode,
+                    answer,
+                    exhausted: true,
+                });
+            }
+        }
+    }
+}
+
+/// [`AiProvider::generate`] for an HTTP adapter.
+///
+/// A ladder that runs out is a configuration problem only while no shape is
+/// known for this configuration. When a known shape stops working for one
+/// request (a request too large for the model, say), the request fails
+/// without switching the feature off for the whole school.
+async fn http_generate<A: HttpAdapter>(
+    adapter: &A,
+    request: &GenerateRequest<'_>,
+) -> Result<GenerateOutput, GenerateError> {
+    let end = run_ladder(adapter, request, Some(request.timeout))
+        .await
+        .map_err(transient)?;
+    if end.answer.0.is_success() {
+        return adapter.output(&end.answer.2, end.mode);
+    }
+    if end.exhausted {
+        tracing::warn!(
+            model = request.model,
+            known_mode = request.mode.map(OutputMode::as_str),
+            "semua bentuk permintaan ditolak provider AI"
+        );
+        return Err(if request.mode.is_some() {
+            GenerateError::Rejected
+        } else {
+            GenerateError::Permanent(ConnectionFailure::ModelUnsupported)
+        });
+    }
+    Err(classify_generate(&end.answer, end.mode, adapter.key()))
+}
+
+/// [`AiProvider::probe`] for an HTTP adapter: a tiny generate call.
+async fn http_probe<A: HttpAdapter>(adapter: &A, model: &str) -> ProviderResult<OutputMode> {
+    let schema = probe_schema();
+    let request = GenerateRequest {
+        model,
+        prompt: PROBE_PROMPT,
+        schema_name: PROBE_SCHEMA_NAME,
+        schema: &schema,
+        max_tokens: PROBE_MAX_TOKENS,
+        // Not used: the caller bounds the whole connection test.
+        timeout: Duration::ZERO,
+        mode: None,
+    };
+    let end = run_ladder(adapter, &request, None)
+        .await
+        .map_err(transport_failure)?;
+    let (status, _, body) = &end.answer;
+    if status.is_success() {
+        return if adapter.accepts(body) {
+            Ok(end.mode)
+        } else {
+            Err(adapter.foreign_shape())
+        };
+    }
+    if end.exhausted {
+        tracing::warn!(model, "model menolak semua bentuk permintaan generate");
+        return Err(ConnectionFailure::ModelUnsupported);
+    }
+    Err(adapter.probe_failure(*status, body))
+}
+
 /// Anthropic Messages API (`x-api-key` + `anthropic-version`).
 #[derive(Debug, Clone)]
 pub struct AnthropicProvider {
@@ -366,6 +681,121 @@ impl AnthropicProvider {
             .header("x-api-key", self.key.expose())
             .header("anthropic-version", ANTHROPIC_VERSION)
     }
+
+    /// The Messages body of one rung: `model`, `max_tokens`, one user
+    /// message, and what the rung adds. Never `temperature` / `top_p` /
+    /// `top_k`, `thinking`, `system`, or an assistant prefill: newer models
+    /// (e.g. `claude-fable-5-2`) refuse them.
+    fn messages_payload(request: &GenerateRequest<'_>, mode: OutputMode) -> Value {
+        let mut payload = json!({
+            "model": request.model,
+            "max_tokens": request.max_tokens,
+            "messages": [{ "role": "user", "content": request.prompt }],
+        });
+        let tool = || {
+            json!([{
+                "name": ANSWER_TOOL,
+                "description": ANSWER_TOOL_DESCRIPTION,
+                "input_schema": provider_schema(request.schema, SchemaDialect::Full),
+            }])
+        };
+        match mode {
+            OutputMode::AnthropicStructured => {
+                // Structured output takes only structural keywords; limits
+                // are enforced by the server's own validation.
+                payload["output_config"] = json!({
+                    "format": {
+                        "type": "json_schema",
+                        "schema": provider_schema(request.schema, SchemaDialect::Structural),
+                    },
+                });
+            }
+            OutputMode::AnthropicForcedTool => {
+                payload["tools"] = tool();
+                payload["tool_choice"] = json!({ "type": "tool", "name": ANSWER_TOOL });
+            }
+            OutputMode::AnthropicAutoTool => payload["tools"] = tool(),
+            _ => {}
+        }
+        payload
+    }
+}
+
+/// Reads the tool call or else the `text` blocks (skipping `thinking`) and
+/// the usage of an Anthropic Messages answer. A body in another shape yields
+/// empty text, which then fails schema validation like any other malformed
+/// answer. `stop_reason: refusal` is a refusal, not an empty success.
+fn anthropic_output(body: &[u8], mode: OutputMode) -> Result<GenerateOutput, GenerateError> {
+    let value: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    let stop_reason = value.get("stop_reason").and_then(Value::as_str);
+    if stop_reason == Some("refusal") {
+        let category = value
+            .pointer("/stop_details/category")
+            .and_then(Value::as_str);
+        tracing::warn!(
+            mode = mode.as_str(),
+            category,
+            "model AI menolak menjawab (refusal)"
+        );
+        return Err(GenerateError::Rejected);
+    }
+    let blocks: &[Value] = value
+        .get("content")
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice);
+    let is = |block: &Value, kind: &str| block.get("type").and_then(Value::as_str) == Some(kind);
+    let tool_input = blocks
+        .iter()
+        .find(|block| is(block, "tool_use"))
+        .and_then(|block| block.get("input"));
+    let text = match tool_input {
+        Some(input) => input.to_string(),
+        None => blocks
+            .iter()
+            .filter(|block| is(block, "text"))
+            .filter_map(|block| block.get("text").and_then(Value::as_str))
+            .collect::<String>(),
+    };
+    let usage = value.get("usage").unwrap_or(&Value::Null);
+    Ok(GenerateOutput {
+        text,
+        usage: Usage {
+            input_tokens: token_count(usage, "input_tokens"),
+            output_tokens: token_count(usage, "output_tokens"),
+        },
+        truncated: stop_reason == Some("max_tokens"),
+        mode,
+    })
+}
+
+impl HttpAdapter for AnthropicProvider {
+    fn ladder(&self) -> &'static [OutputMode] {
+        &ANTHROPIC_LADDER
+    }
+
+    fn key(&self) -> &str {
+        self.key.expose()
+    }
+
+    fn build(&self, request: &GenerateRequest<'_>, mode: OutputMode) -> RequestBuilder {
+        self.request(self.client.post(format!("{}/v1/messages", self.base_url)))
+            .header("content-type", "application/json")
+            .body(Self::messages_payload(request, mode).to_string())
+    }
+
+    fn output(&self, body: &[u8], mode: OutputMode) -> Result<GenerateOutput, GenerateError> {
+        anthropic_output(body, mode)
+    }
+
+    fn accepts(&self, body: &[u8]) -> bool {
+        serde_json::from_slice::<Value>(body)
+            .ok()
+            .is_some_and(|v| v.get("content").is_some_and(Value::is_array))
+    }
+
+    fn foreign_shape(&self) -> ConnectionFailure {
+        ConnectionFailure::Unreachable
+    }
 }
 
 impl AiProvider for AnthropicProvider {
@@ -373,60 +803,22 @@ impl AiProvider for AnthropicProvider {
         let url = format!("{}/v1/models?limit=1000", self.base_url);
         let (status, body) = send(self.request(self.client.get(url))).await?;
         if !status.is_success() {
-            return Err(classify(status, &body, false));
+            return Err(classify(status, &body, false, self.key.expose()));
         }
         model_ids(&body)
             .map(Some)
             .ok_or(ConnectionFailure::Unreachable)
     }
 
-    async fn probe(&self, model: &str) -> ProviderResult<()> {
-        let url = format!("{}/v1/messages", self.base_url);
-        let payload = json!({
-            "model": model,
-            "max_tokens": 1,
-            "messages": [{ "role": "user", "content": PROBE_PROMPT }],
-        });
-        let request = self
-            .request(self.client.post(url))
-            .header("content-type", "application/json")
-            .body(payload.to_string());
-        let (status, body) = send(request).await?;
-        if status.is_success() {
-            Ok(())
-        } else {
-            Err(classify(status, &body, true))
-        }
+    async fn probe(&self, model: &str) -> ProviderResult<OutputMode> {
+        http_probe(self, model).await
     }
 
-    /// Structured output through one tool the model is forced to call: its
-    /// `input_schema` is the output schema (`docs/TRD.md` 6.14, layer 1).
     async fn generate(
         &self,
         request: &GenerateRequest<'_>,
     ) -> Result<GenerateOutput, GenerateError> {
-        let url = format!("{}/v1/messages", self.base_url);
-        let payload = json!({
-            "model": request.model,
-            "max_tokens": request.max_tokens,
-            "messages": [{ "role": "user", "content": request.prompt }],
-            "tools": [{
-                "name": ANSWER_TOOL,
-                "description": "Kirim jawaban dalam bentuk terstruktur.",
-                "input_schema": provider_schema(request.schema, SchemaDialect::Full),
-            }],
-            "tool_choice": { "type": "tool", "name": ANSWER_TOOL },
-        });
-        let builder = self
-            .request(self.client.post(url))
-            .header("content-type", "application/json")
-            .body(payload.to_string());
-        let (status, retry_after, body) = send_timed(builder, request.timeout).await?;
-        if status.is_success() {
-            Ok(anthropic_output(&body))
-        } else {
-            Err(classify_generate(status, retry_after, &body))
-        }
+        http_generate(self, request).await
     }
 }
 
@@ -441,21 +833,130 @@ pub struct OpenAiCompatProvider {
 }
 
 impl OpenAiCompatProvider {
-    async fn chat(&self, model: &str, limit_tokens: bool) -> ProviderResult<(StatusCode, Vec<u8>)> {
+    /// The chat completion body of one rung.
+    fn chat_payload(request: &GenerateRequest<'_>, mode: OutputMode) -> Value {
         let mut payload = json!({
-            "model": model,
-            "messages": [{ "role": "user", "content": PROBE_PROMPT }],
+            "model": request.model,
+            "messages": [{ "role": "user", "content": request.prompt }],
         });
-        if limit_tokens {
-            payload["max_tokens"] = json!(1);
-        }
-        let request = self
-            .client
+        let field = match mode {
+            OutputMode::OpenAiSchema(field) => {
+                payload["response_format"] = json!({
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": request.schema_name,
+                        "strict": true,
+                        "schema": provider_schema(request.schema, SchemaDialect::Structural),
+                    },
+                });
+                field
+            }
+            OutputMode::OpenAiObject(field) => {
+                payload["response_format"] = json!({ "type": "json_object" });
+                field
+            }
+            OutputMode::OpenAiPrompt(field) => field,
+            _ => TokenField::MaxTokens,
+        };
+        payload[field.name()] = json!(request.max_tokens);
+        payload
+    }
+}
+
+/// Reads `choices[0].message.content` and the usage of a chat completion. A
+/// `refusal` or a `content_filter` stop is a refusal, not an empty success.
+fn openai_output(body: &[u8], mode: OutputMode) -> Result<GenerateOutput, GenerateError> {
+    let value: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    let finish = value
+        .pointer("/choices/0/finish_reason")
+        .and_then(Value::as_str);
+    let refused = value
+        .pointer("/choices/0/message/refusal")
+        .and_then(Value::as_str)
+        .is_some_and(|text| !text.is_empty());
+    if refused || finish == Some("content_filter") {
+        tracing::warn!(
+            mode = mode.as_str(),
+            finish_reason = finish,
+            "model AI menolak menjawab (refusal)"
+        );
+        return Err(GenerateError::Rejected);
+    }
+    let text = value
+        .pointer("/choices/0/message/content")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let usage = value.get("usage").unwrap_or(&Value::Null);
+    Ok(GenerateOutput {
+        text,
+        usage: Usage {
+            input_tokens: token_count(usage, "prompt_tokens"),
+            output_tokens: token_count(usage, "completion_tokens"),
+        },
+        truncated: finish == Some("length"),
+        mode,
+    })
+}
+
+impl HttpAdapter for OpenAiCompatProvider {
+    fn ladder(&self) -> &'static [OutputMode] {
+        &OPENAI_LADDER
+    }
+
+    fn key(&self) -> &str {
+        self.key.expose()
+    }
+
+    fn build(&self, request: &GenerateRequest<'_>, mode: OutputMode) -> RequestBuilder {
+        self.client
             .post(format!("{}/chat/completions", self.base_url))
             .bearer_auth(self.key.expose())
             .header("content-type", "application/json")
-            .body(payload.to_string());
-        send(request).await
+            .body(Self::chat_payload(request, mode).to_string())
+    }
+
+    fn output(&self, body: &[u8], mode: OutputMode) -> Result<GenerateOutput, GenerateError> {
+        openai_output(body, mode)
+    }
+
+    fn accepts(&self, body: &[u8]) -> bool {
+        serde_json::from_slice::<Value>(body)
+            .ok()
+            .is_some_and(|v| v.get("choices").is_some_and(Value::is_array))
+    }
+
+    fn foreign_shape(&self) -> ConnectionFailure {
+        ConnectionFailure::NotOpenaiCompatible
+    }
+
+    fn probe_failure(&self, status: StatusCode, body: &[u8]) -> ConnectionFailure {
+        // A non-JSON 404 means the path itself does not exist.
+        if status == StatusCode::NOT_FOUND && serde_json::from_slice::<Value>(body).is_err() {
+            return ConnectionFailure::NotOpenaiCompatible;
+        }
+        classify(status, body, true, self.key.expose())
+    }
+
+    /// A refusal that names `max_tokens` asks for the other name of the cap
+    /// with the same format, before any weaker format.
+    fn hint(&self, current: OutputMode, body: &[u8]) -> Option<OutputMode> {
+        let text = error_text(body);
+        if !text.contains("max_tokens") || text.contains("max_completion_tokens") {
+            return None;
+        }
+        match current {
+            OutputMode::OpenAiSchema(TokenField::MaxTokens) => {
+                Some(OutputMode::OpenAiSchema(TokenField::MaxCompletionTokens))
+            }
+            OutputMode::OpenAiObject(TokenField::MaxTokens) => {
+                Some(OutputMode::OpenAiObject(TokenField::MaxCompletionTokens))
+            }
+            OutputMode::OpenAiPrompt(TokenField::MaxTokens) => {
+                Some(OutputMode::OpenAiPrompt(TokenField::MaxCompletionTokens))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -476,102 +977,20 @@ impl AiProvider for OpenAiCompatProvider {
         if self.model_list_optional && matches!(status.as_u16(), 404 | 405 | 501) {
             return Ok(None);
         }
-        Err(classify(status, &body, false))
+        Err(classify(status, &body, false, self.key.expose()))
     }
 
-    async fn probe(&self, model: &str) -> ProviderResult<()> {
-        let (mut status, mut body) = self.chat(model, true).await?;
-        // Some models reject `max_tokens`; ask again without a token cap
-        // before deciding the request itself is wrong.
-        if status == StatusCode::BAD_REQUEST
-            && classify(status, &body, false) == ConnectionFailure::Unreachable
-        {
-            (status, body) = self.chat(model, false).await?;
-        }
-        if status.is_success() {
-            let has_choices = serde_json::from_slice::<Value>(&body)
-                .ok()
-                .is_some_and(|v| v.get("choices").is_some_and(Value::is_array));
-            return if has_choices {
-                Ok(())
-            } else {
-                Err(ConnectionFailure::NotOpenaiCompatible)
-            };
-        }
-        // A non-JSON 404 means the path itself does not exist.
-        if status == StatusCode::NOT_FOUND && serde_json::from_slice::<Value>(&body).is_err() {
-            return Err(ConnectionFailure::NotOpenaiCompatible);
-        }
-        Err(classify(status, &body, true))
+    async fn probe(&self, model: &str) -> ProviderResult<OutputMode> {
+        http_probe(self, model).await
     }
 
-    /// `response_format: json_schema` first. An endpoint that answers 400
-    /// without a known cause gets the same prompt again with a weaker JSON
-    /// mode (the schema is always in the prompt too), or with the newer
-    /// name of the token cap. Whatever comes back is validated by the server.
     async fn generate(
         &self,
         request: &GenerateRequest<'_>,
     ) -> Result<GenerateOutput, GenerateError> {
-        /// json_schema → other token field → json_object → prompt only.
-        const MAX_ADJUSTMENTS: usize = 3;
-        let url = format!("{}/chat/completions", self.base_url);
-        let mut mode = JsonMode::Schema;
-        let mut token_field = "max_tokens";
-        let mut adjustments = 0;
-        loop {
-            let mut payload = json!({
-                "model": request.model,
-                "messages": [{ "role": "user", "content": request.prompt }],
-            });
-            payload[token_field] = json!(request.max_tokens);
-            match mode {
-                JsonMode::Schema => {
-                    payload["response_format"] = json!({
-                        "type": "json_schema",
-                        "json_schema": {
-                            "name": request.schema_name,
-                            "strict": true,
-                            "schema": provider_schema(request.schema, SchemaDialect::Structural),
-                        },
-                    });
-                }
-                JsonMode::Object => {
-                    payload["response_format"] = json!({ "type": "json_object" });
-                }
-                JsonMode::PromptOnly => {}
-            }
-            let builder = self
-                .client
-                .post(&url)
-                .bearer_auth(self.key.expose())
-                .header("content-type", "application/json")
-                .body(payload.to_string());
-            let (status, retry_after, body) = send_timed(builder, request.timeout).await?;
-            if status.is_success() {
-                return Ok(openai_output(&body));
-            }
-            let error = classify_generate(status, retry_after, &body);
-            if error != GenerateError::Rejected
-                || status != StatusCode::BAD_REQUEST
-                || adjustments >= MAX_ADJUSTMENTS
-            {
-                return Err(error);
-            }
-            adjustments += 1;
-            if token_field == "max_tokens" && error_text(&body).contains("max_tokens") {
-                token_field = "max_completion_tokens";
-            } else {
-                mode = match mode {
-                    JsonMode::Schema => JsonMode::Object,
-                    JsonMode::Object => JsonMode::PromptOnly,
-                    JsonMode::PromptOnly => return Err(error),
-                };
-            }
-        }
+        http_generate(self, request).await
     }
 }
-
 /// In-process fake for E2E and local development. Behaviour is chosen by
 /// marker words in the key, endpoint, or model so a browser test can reach
 /// every outcome without a network.
@@ -585,6 +1004,19 @@ pub struct FakeProvider {
 pub const FAKE_MODELS: [&str; 2] = ["tiruan-cepat", "tiruan-pintar"];
 
 impl FakeProvider {
+    /// Mode markers in the model name: `tanpa-terstruktur` (structured output
+    /// "refused", the ladder ends on the prompt rung) and `tidak-didukung`
+    /// (every shape refused).
+    fn mode_for(model: &str) -> Option<OutputMode> {
+        if model.contains("tidak-didukung") {
+            None
+        } else if model.contains("tanpa-terstruktur") {
+            Some(OutputMode::FakePrompt)
+        } else {
+            Some(OutputMode::FakeStructured)
+        }
+    }
+
     fn key_failure(&self) -> Option<ConnectionFailure> {
         let key = self.key.expose();
         let endpoint = self.base_url.as_deref().unwrap_or("");
@@ -613,14 +1045,14 @@ impl AiProvider for FakeProvider {
         })
     }
 
-    async fn probe(&self, model: &str) -> ProviderResult<()> {
+    async fn probe(&self, model: &str) -> ProviderResult<OutputMode> {
         if let Some(failure) = self.key_failure() {
             return Err(failure);
         }
         if model.contains("tidak-ada") {
             return Err(ConnectionFailure::ModelNotFound);
         }
-        Ok(())
+        Self::mode_for(model).ok_or(ConnectionFailure::ModelUnsupported)
     }
 
     /// Canned answers chosen by marker words in the topic, so a browser test
@@ -633,6 +1065,13 @@ impl AiProvider for FakeProvider {
         if let Some(failure) = self.key_failure() {
             return Err(GenerateError::Permanent(failure));
         }
+        let Some(mode) = Self::mode_for(request.model) else {
+            return Err(if request.mode.is_some() {
+                GenerateError::Rejected
+            } else {
+                GenerateError::Permanent(ConnectionFailure::ModelUnsupported)
+            });
+        };
         let topic = request
             .prompt
             .split_once("<<<")
@@ -664,6 +1103,7 @@ impl AiProvider for FakeProvider {
                 text: text.to_string(),
                 usage,
                 truncated: false,
+                mode,
             });
         }
         if topic.contains("lambat") {
@@ -677,6 +1117,7 @@ impl AiProvider for FakeProvider {
                 text: "Maaf, saya tidak bisa menjawab dalam JSON.".to_owned(),
                 usage,
                 truncated: false,
+                mode,
             });
         }
         // "Buat {n} soal …" opens the generate template.
@@ -709,6 +1150,7 @@ impl AiProvider for FakeProvider {
                 ..usage
             },
             truncated: false,
+            mode,
         })
     }
 }
@@ -783,7 +1225,7 @@ impl AiProvider for AnyProvider {
         }
     }
 
-    async fn probe(&self, model: &str) -> ProviderResult<()> {
+    async fn probe(&self, model: &str) -> ProviderResult<OutputMode> {
         match self {
             Self::Anthropic(p) => p.probe(model).await,
             Self::OpenAiCompat(p) => p.probe(model).await,
@@ -875,11 +1317,197 @@ mod tests {
         ];
         for (code, body, probing, expected) in cases {
             assert_eq!(
-                classify(status(code), body.as_bytes(), probing),
+                classify(status(code), body.as_bytes(), probing, "sk-uji"),
                 expected,
                 "{code} {body}"
             );
         }
+    }
+
+    fn request<'a>(schema: &'a Value, mode: Option<OutputMode>) -> GenerateRequest<'a> {
+        GenerateRequest {
+            model: "claude-fable-5-2",
+            prompt: "halo",
+            schema_name: "relevansi-v1",
+            schema,
+            max_tokens: 400,
+            timeout: Duration::from_secs(5),
+            mode,
+        }
+    }
+
+    /// Parameters that newer models refuse are never sent, in any rung.
+    const NEVER_SENT: [&str; 6] = [
+        "temperature",
+        "top_p",
+        "top_k",
+        "thinking",
+        "system",
+        "stop",
+    ];
+
+    #[test]
+    fn anthropic_rungs_send_only_what_each_needs() {
+        let schema = crate::ai::prompt::relevance_schema();
+        let req = request(&schema, None);
+        for mode in ANTHROPIC_LADDER {
+            let payload = AnthropicProvider::messages_payload(&req, mode);
+            for rejected in NEVER_SENT {
+                assert!(payload.get(rejected).is_none(), "{mode:?}: {rejected}");
+            }
+            let messages = payload["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), 1, "{mode:?}: no prefill");
+            assert_eq!(messages[0]["role"], "user");
+            assert_eq!(messages[0]["content"], "halo", "{mode:?}: same prompt");
+        }
+        let structured = AnthropicProvider::messages_payload(&req, OutputMode::AnthropicStructured);
+        let format = &structured["output_config"]["format"];
+        assert_eq!(format["type"], "json_schema");
+        assert_eq!(format["schema"]["additionalProperties"], false);
+        assert!(!format.to_string().contains("maxLength"));
+        assert!(!format.to_string().contains("$schema"));
+        assert!(structured.get("tools").is_none());
+        assert!(structured.get("tool_choice").is_none());
+
+        let forced = AnthropicProvider::messages_payload(&req, OutputMode::AnthropicForcedTool);
+        assert_eq!(forced["tool_choice"]["type"], "tool");
+        assert_eq!(forced["tools"][0]["name"], ANSWER_TOOL);
+        assert!(forced.get("output_config").is_none());
+
+        let auto = AnthropicProvider::messages_payload(&req, OutputMode::AnthropicAutoTool);
+        assert!(auto.get("tool_choice").is_none());
+        assert!(auto["tools"][0]["input_schema"]["properties"].is_object());
+
+        let plain = AnthropicProvider::messages_payload(&req, OutputMode::AnthropicPrompt);
+        for absent in ["output_config", "tools", "tool_choice"] {
+            assert!(plain.get(absent).is_none(), "{absent}");
+        }
+    }
+
+    #[test]
+    fn openai_rungs_name_the_token_cap_and_format() {
+        let schema = crate::ai::prompt::relevance_schema();
+        let req = request(&schema, None);
+        for mode in OPENAI_LADDER {
+            let payload = OpenAiCompatProvider::chat_payload(&req, mode);
+            for rejected in NEVER_SENT {
+                assert!(payload.get(rejected).is_none(), "{mode:?}: {rejected}");
+            }
+            let (format, field) = match mode {
+                OutputMode::OpenAiSchema(f) => (Some("json_schema"), f),
+                OutputMode::OpenAiObject(f) => (Some("json_object"), f),
+                OutputMode::OpenAiPrompt(f) => (None, f),
+                _ => unreachable!(),
+            };
+            assert_eq!(payload[field.name()], 400, "{mode:?}");
+            let other = match field {
+                TokenField::MaxTokens => "max_completion_tokens",
+                TokenField::MaxCompletionTokens => "max_tokens",
+            };
+            assert!(payload.get(other).is_none(), "{mode:?}");
+            assert_eq!(
+                payload
+                    .pointer("/response_format/type")
+                    .and_then(Value::as_str),
+                format,
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn mode_labels_round_trip_and_unknown_labels_start_at_the_top() {
+        for mode in ALL_MODES {
+            assert_eq!(OutputMode::parse(mode.as_str()), Some(mode));
+        }
+        assert_eq!(OutputMode::parse("anthropic.versi-lain"), None);
+    }
+
+    #[test]
+    fn anthropic_output_reads_tool_or_text_and_skips_thinking() {
+        let body = br#"{"content":[
+            {"type":"thinking","thinking":"","signature":"x"},
+            {"type":"text","text":"{\"verdict\":"},
+            {"type":"text","text":"\"relevant\"}"}
+        ],"stop_reason":"end_turn","usage":{"input_tokens":7,"output_tokens":3}}"#;
+        let output = anthropic_output(body, OutputMode::AnthropicStructured).unwrap();
+        assert_eq!(output.text, r#"{"verdict":"relevant"}"#);
+        assert_eq!(
+            output.usage,
+            Usage {
+                input_tokens: 7,
+                output_tokens: 3
+            }
+        );
+        assert_eq!(output.mode, OutputMode::AnthropicStructured);
+        assert!(!output.truncated);
+
+        let tool = br#"{"content":[
+            {"type":"text","text":"Baik."},
+            {"type":"tool_use","name":"kirim_jawaban","input":{"ok":true}}
+        ],"stop_reason":"tool_use","usage":{"input_tokens":1,"output_tokens":1}}"#;
+        let output = anthropic_output(tool, OutputMode::AnthropicAutoTool).unwrap();
+        assert_eq!(output.text, r#"{"ok":true}"#);
+
+        let cut = br#"{"content":[{"type":"text","text":"{\"ok\""}],"stop_reason":"max_tokens","usage":{}}"#;
+        assert!(
+            anthropic_output(cut, OutputMode::AnthropicPrompt)
+                .unwrap()
+                .truncated
+        );
+    }
+
+    #[test]
+    fn refusals_are_rejections_not_empty_answers() {
+        let refusal = br#"{"content":[],"stop_reason":"refusal","stop_details":{"type":"refusal","category":"cyber"},"usage":{"input_tokens":5,"output_tokens":0}}"#;
+        assert_eq!(
+            anthropic_output(refusal, OutputMode::AnthropicStructured),
+            Err(GenerateError::Rejected)
+        );
+        let openai = br#"{"choices":[{"message":{"content":null,"refusal":"Maaf."},"finish_reason":"stop"}]}"#;
+        assert_eq!(
+            openai_output(openai, OutputMode::OpenAiSchema(TokenField::MaxTokens)),
+            Err(GenerateError::Rejected)
+        );
+        let filtered =
+            br#"{"choices":[{"message":{"content":""},"finish_reason":"content_filter"}]}"#;
+        assert_eq!(
+            openai_output(filtered, OutputMode::OpenAiPrompt(TokenField::MaxTokens)),
+            Err(GenerateError::Rejected)
+        );
+    }
+
+    #[test]
+    fn error_summary_keeps_type_and_message_but_masks_keys() {
+        let key = "sk-ant-api03-RAHASIA-0123456789";
+        let body = format!(
+            r#"{{"type":"error","error":{{"type":"invalid_request_error","message":"tool_choice: type \"tool\" and \"any\" are not supported for this model. key {key} / AIzaSyD-lainnya-123"}}}}"#
+        );
+        let (kind, message) = provider_error_summary(body.as_bytes(), key);
+        assert_eq!(kind, "invalid_request_error");
+        assert!(message.starts_with("tool_choice: type \"tool\" and \"any\" are not supported"));
+        assert!(!message.contains(key));
+        assert!(!message.contains("AIzaSyD"));
+        assert!(message.contains("[disembunyikan]"));
+        // Model names stay readable.
+        let (_, model) = provider_error_summary(
+            br#"{"error":{"type":"not_found_error","message":"model: claude-3-5-sonnet-20241022"}}"#,
+            key,
+        );
+        assert_eq!(model, "model: claude-3-5-sonnet-20241022");
+        // Gemini puts the kind under `status`; long messages are cut.
+        let long = format!(
+            r#"{{"error":{{"status":"INVALID_ARGUMENT","message":"{}"}}}}"#,
+            "a ".repeat(400)
+        );
+        let (kind, message) = provider_error_summary(long.as_bytes(), key);
+        assert_eq!(kind, "INVALID_ARGUMENT");
+        assert_eq!(message.chars().count(), MAX_LOGGED_MESSAGE + 1);
+        // Not JSON: nothing is logged from the body.
+        assert_eq!(
+            provider_error_summary(b"<html>sk-bocor-123456</html>", key),
+            (String::new(), String::new())
+        );
     }
 
     #[test]
@@ -922,7 +1550,18 @@ mod tests {
             ok.list_models().await.unwrap().unwrap().len(),
             FAKE_MODELS.len()
         );
-        assert!(ok.probe("tiruan-cepat").await.is_ok());
+        assert_eq!(
+            ok.probe("tiruan-cepat").await,
+            Ok(OutputMode::FakeStructured)
+        );
+        assert_eq!(
+            ok.probe("tiruan-tanpa-terstruktur").await,
+            Ok(OutputMode::FakePrompt)
+        );
+        assert_eq!(
+            ok.probe("tiruan-tidak-didukung").await,
+            Err(ConnectionFailure::ModelUnsupported)
+        );
         assert_eq!(
             ok.probe("model-tidak-ada").await,
             Err(ConnectionFailure::ModelNotFound)

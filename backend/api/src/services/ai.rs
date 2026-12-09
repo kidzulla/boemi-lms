@@ -29,7 +29,7 @@ use crate::{
         VerifiedTest,
         net::validate_base_url,
         pricing::effective_price,
-        provider::AiProvider,
+        provider::{AiProvider, OutputMode},
         secret::{ApiKey, KEY_VERSION, SecretBox, fingerprints_match},
     },
     error::ApiError,
@@ -240,12 +240,13 @@ pub async fn test_connection(
         .map_err(ApiError::ai_connection_failed)?;
     let attempt = async {
         let models = adapter.list_models().await?;
-        if let Some(model) = &model {
-            adapter.probe(model).await?;
-        }
-        Ok::<_, ConnectionFailure>(models)
+        let mode = match &model {
+            Some(model) => Some(adapter.probe(model).await?),
+            None => None,
+        };
+        Ok::<_, ConnectionFailure>((models, mode))
     };
-    let models = tokio::time::timeout(state.ai.test_timeout(), attempt)
+    let (models, probed_mode) = tokio::time::timeout(state.ai.test_timeout(), attempt)
         .await
         .unwrap_or(Err(ConnectionFailure::Timeout))
         .map_err(ApiError::ai_connection_failed)?;
@@ -262,6 +263,7 @@ pub async fn test_connection(
             }
         },
         probed_model: model.clone(),
+        probed_mode,
         tested_at,
     };
     // A successful test of the stored connection refreshes `verified_at`,
@@ -269,7 +271,11 @@ pub async fn test_connection(
     if let Some(row) = row.as_ref().filter(|row| test.covers_model(&row.model)) {
         let stored = secret.fingerprint(provider, base_url.as_deref(), &row.model, &key);
         if fingerprints_match(&stored, &row.verified_fingerprint) {
-            ai_config::mark_verified(&state.pool, &stored, tested_at).await?;
+            // The probe proved a shape only for the model it ran with.
+            let mode = probed_mode
+                .filter(|_| model.as_deref() == Some(row.model.as_str()))
+                .map(OutputMode::as_str);
+            ai_config::mark_verified(&state.pool, &stored, mode, tested_at).await?;
         }
     }
     state.ai.remember_test(admin, test).await;
@@ -407,6 +413,32 @@ pub async fn save(
     // Saving limits on an unchanged connection must not move
     // `verified_at` backwards or hide a provider error recorded since.
     let fresh_test = tested.as_ref().filter(|_| !unchanged);
+    // A changed connection needs a request shape the model accepts, proven
+    // now: a model picked from the list was not probed by the test, and a
+    // model can be listed yet refuse every shape (temuan 2026-12-09). Runs
+    // inside the lock; the probe is one tiny call bounded like a test.
+    let verified_mode = match fresh_test {
+        Some(test) => match test
+            .probed_mode
+            .filter(|_| test.probed_model.as_deref() == Some(&*model))
+        {
+            Some(mode) => Some(mode),
+            None => {
+                let adapter = state
+                    .ai
+                    .provider(provider, base_url.as_deref(), key.clone())
+                    .map_err(ApiError::ai_connection_failed)?;
+                let mode = tokio::time::timeout(state.ai.test_timeout(), adapter.probe(&model))
+                    .await
+                    .unwrap_or(Err(ConnectionFailure::Timeout))
+                    .map_err(ApiError::ai_connection_failed)?;
+                Some(mode)
+            }
+        },
+        None => kept
+            .and_then(|row| row.verified_mode.as_deref())
+            .and_then(OutputMode::parse),
+    };
     let (verified_at, last_error_code, last_error_at) = match (fresh_test, kept) {
         (Some(test), _) => (test.tested_at, None, None),
         (None, Some(row)) => (
@@ -438,6 +470,7 @@ pub async fn save(
             verified_at,
             last_error_code: last_error_code.as_deref(),
             last_error_at,
+            verified_mode: verified_mode.map(OutputMode::as_str),
         },
         admin,
         timestamp,

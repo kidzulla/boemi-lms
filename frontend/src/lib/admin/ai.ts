@@ -49,6 +49,7 @@ export const CONNECTION_FAILURE_MESSAGES: Record<AiConnectionFailure, string> = 
   not_openai_compatible: "Endpoint ini tidak memakai format yang kompatibel dengan OpenAI.",
   timeout: "Penyedia AI tidak menjawab dalam 15 detik. Coba lagi sebentar lagi.",
   model_not_found: "Model tidak ditemukan di penyedia ini. Periksa nama modelnya.",
+  model_unsupported: "Model ini tidak bisa dipakai untuk membuat soal. Pilih model lain.",
 };
 
 export const KEY_UNREADABLE_MESSAGE =

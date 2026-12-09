@@ -118,6 +118,10 @@ export const UjiGagalModelTidakAda: Story = {
   ...UjiGagalKeySalah,
   args: { onTest: failWith("model_not_found") },
 };
+export const UjiGagalModelTidakBisaDipakai: Story = {
+  ...UjiGagalKeySalah,
+  args: { onTest: failWith("model_unsupported") },
+};
 export const SedangMenguji: Story = {
   ...UjiGagalKeySalah,
   args: { onTest: () => new Promise<AiTestResponse>(() => undefined) },

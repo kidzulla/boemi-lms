@@ -3,7 +3,7 @@ resolver = "3"
 members = ["api", "domain", "infra", "worker", "tests/support"]
 
 [workspace.package]
-version = "2.0.2"
+version = "2.0.3"
 edition = "2024"
 rust-version = "1.91"
 license = "LicenseRef-Proprietary"
@@ -22,7 +22,7 @@ axum = { version = "0.8", features = ["macros", "multipart"] }
 axum-extra = { version = "0.12", features = ["cookie"] }
 base64 = "0.22"
 # Hanya untuk tes: membaca kembali .xlsx hasil ekspor.
-calamine = "0.38"
+calamine = "0.39"
 # Enkripsi API key provider AI (ADR-20): XChaCha20-Poly1305, Rust murni.
 chacha20poly1305 = "0.10"
 clap = { version = "4", features = ["derive"] }

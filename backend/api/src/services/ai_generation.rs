@@ -46,9 +46,11 @@ use super::{
 };
 use crate::{
     ai::{
-        generate::{CallFailure, CallSettings, UsageMeter, check_relevance, generate_questions},
+        generate::{
+            CallFailure, CallSettings, ModeMemory, UsageMeter, check_relevance, generate_questions,
+        },
         pricing::effective_price,
-        provider::Usage,
+        provider::{OutputMode, Usage},
     },
     error::ApiError,
     routes::teacher::ai_generations::GenerationResponse,
@@ -554,7 +556,11 @@ fn spawn_run(state: AppState, id: Uuid, phase: Phase) {
 fn failure_code(failure: CallFailure) -> GenerationErrorCode {
     match failure {
         CallFailure::InvalidOutput => GenerationErrorCode::InvalidOutput,
-        CallFailure::Provider(_) => GenerationErrorCode::ProviderError,
+        // Key, balance, model, or a model that refuses every request shape:
+        // retrying does not help, the super admin has to act (temuan
+        // 2026-12-09).
+        CallFailure::Provider(Some(_)) => GenerationErrorCode::ConfigError,
+        CallFailure::Provider(None) => GenerationErrorCode::ProviderError,
     }
 }
 
@@ -599,10 +605,27 @@ async fn run(
         tracing::error!(generation_id = %id, "semaphore generate soal tertutup");
         return Ok(failed);
     };
+    let stored_mode = config.verified_mode.as_deref().and_then(OutputMode::parse);
+    let memory = ModeMemory::new(stored_mode);
     let settings = CallSettings {
         model: &config.model,
         call_timeout: state.ai.generate_timeout(),
         pace: state.ai.retry_pace(),
+        mode: &memory,
+    };
+    // A shape found by this request (the model changed what it accepts) is
+    // stored for the next one. Conditional on the fingerprint, like
+    // `mark_error`; a failure to store it changes nothing for this request.
+    let fingerprint = config.verified_fingerprint.as_slice();
+    let remember_mode = || async {
+        let Some(mode) = memory.get().filter(|mode| Some(*mode) != stored_mode) else {
+            return;
+        };
+        if let Err(error) =
+            ai_config::set_verified_mode(&state.pool, fingerprint, mode.as_str()).await
+        {
+            tracing::error!(generation_id = %id, %error, "mode permintaan AI tidak tersimpan");
+        }
     };
     // Key, balance, or model trouble makes the feature "Bermasalah" until the
     // super admin tests the connection again. A failure to record that must
@@ -611,20 +634,17 @@ async fn run(
         let CallFailure::Provider(Some(cause)) = failure else {
             return;
         };
-        if let Err(error) = ai_config::mark_error(
-            &state.pool,
-            &config.verified_fingerprint,
-            cause.as_str(),
-            now(),
-        )
-        .await
+        if let Err(error) =
+            ai_config::mark_error(&state.pool, fingerprint, cause.as_str(), now()).await
         {
             tracing::error!(generation_id = %id, %error, "status Bermasalah tidak tercatat");
         }
     };
 
     if phase == Phase::Relevance {
-        let output = match check_relevance(&provider, &params, settings, meter).await {
+        let result = check_relevance(&provider, &params, settings, meter).await;
+        remember_mode().await;
+        let output = match result {
             Ok(output) => output,
             Err(failure) => {
                 blame_config(failure).await;
@@ -665,7 +685,9 @@ async fn run(
         }
     }
 
-    match generate_questions(&provider, &params, settings, meter).await {
+    let result = generate_questions(&provider, &params, settings, meter).await;
+    remember_mode().await;
+    match result {
         Ok(set) => {
             let check = generation::check_drafts(
                 &set,

@@ -183,14 +183,26 @@ pub fn relevance_prompt(params: &GenerateParams) -> String {
 /// Some models wrap JSON in a Markdown code fence even when told not to.
 fn unfenced(text: &str) -> &str {
     let trimmed = text.trim();
-    let Some(inner) = trimmed.strip_prefix("```") else {
-        return trimmed;
-    };
-    let inner = inner.strip_suffix("```").unwrap_or(inner);
-    // Drop the language tag on the opening fence line.
-    match inner.split_once('\n') {
-        Some((tag, body)) if !tag.trim_start().starts_with(['{', '[']) => body.trim(),
-        _ => inner.trim(),
+    // A code fence anywhere, also after a sentence of prose (prompt-only
+    // mode on models or endpoints that ignore the format request).
+    if let Some(start) = trimmed.find("```") {
+        let inner = &trimmed[start + 3..];
+        let inner = match inner.find("```") {
+            Some(end) => &inner[..end],
+            None => inner,
+        };
+        // Drop the language tag on the opening fence line.
+        let body = match inner.split_once('\n') {
+            Some((tag, body)) if !tag.trim_start().starts_with(['{', '[']) => body,
+            _ => inner,
+        };
+        return body.trim();
+    }
+    // Prose around a bare object: take the outermost braces. The result
+    // still has to pass the strict schema parse.
+    match (trimmed.find('{'), trimmed.rfind('}')) {
+        (Some(open), Some(close)) if open < close => &trimmed[open..=close],
+        _ => trimmed,
     }
 }
 
@@ -526,5 +538,22 @@ mod tests {
         ] {
             assert!(parse_relevance(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn json_is_found_inside_prose_and_fences() {
+        let body = r#"{"verdict":"relevant","reason":"Sesuai","suggestions":[]}"#;
+        for text in [
+            format!("```json\n{body}\n```"),
+            format!("Berikut jawabannya:\n```json\n{body}\n```\nSemoga membantu."),
+            format!("Berikut jawabannya: {body} Terima kasih."),
+            format!("```\n{body}"),
+        ] {
+            assert!(parse_relevance(&text).is_ok(), "{text}");
+        }
+        // Still strict: two objects or an unknown field inside prose fail.
+        assert!(parse_relevance(&format!("{body} lalu {body}")).is_err());
+        let extra = r#"Jawab: {"verdict":"relevant","reason":"r","suggestions":[],"x":1}"#;
+        assert!(parse_relevance(extra).is_err());
     }
 }

@@ -4,7 +4,7 @@ info:
   description: Modul kuis & ujian LMS. Self-hosted, satu instalasi = satu sekolah.
   license:
     name: Proprietary
-  version: 2.0.2
+  version: 2.0.3
 servers:
 - url: /api/v1
 paths:
@@ -4176,6 +4176,7 @@ components:
       - not_openai_compatible
       - timeout
       - model_not_found
+      - model_unsupported
     CreateClassRequest:
       type: object
       required:
@@ -4912,6 +4913,7 @@ components:
       enum:
       - invalid_output
       - provider_error
+      - config_error
       - timeout
       - interrupted
       - confirmation_expired

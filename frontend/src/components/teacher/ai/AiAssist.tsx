@@ -18,9 +18,10 @@ import {
   aiStatusQueryOptions,
   draftExpiryText,
   failureMessage,
+  failureRetryable,
+  formValuesForRoom,
   formValuesFromParams,
   generationQueryOptions,
-  initialFormValues,
   monthlyResetText,
   quotaResetText,
   requestSummary,
@@ -28,6 +29,7 @@ import {
   useGenerationAction,
   useStartGeneration,
   type AiFormValues,
+  type RoomFormValues,
 } from "@/lib/teacher";
 
 import { AiGenerateButton } from "./AiGenerateButton";
@@ -95,14 +97,31 @@ export function useAiAssist({
   const [tracked, setTracked] = useState<{ id: string; resumed: boolean } | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [formRound, setFormRound] = useState(0);
-  const [lastValues, setLastValues] = useState<AiFormValues | null>(null);
+  /** Isian terakhir, terikat ke room-nya supaya tidak terbawa ke room lain. */
+  const [last, setLast] = useState<RoomFormValues | null>(null);
   const [notice, setNotice] = useState<AiFormNotice | undefined>();
   const [serverErrors, setServerErrors] = useState<Record<string, string>>({});
   const [failure, setFailure] = useState<string | null>(null);
+  const [failureRetry, setFailureRetry] = useState(true);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
   /** Hasil akhir yang sudah ditangani (toast, banner, form), supaya tidak diulang. */
   const handled = useRef<string | null>(null);
+  const setLastValues = (values: AiFormValues) => setLast({ roomId, values });
+
+  // Halaman editor tetap terpasang saat guru pindah room (hanya `$id` yang
+  // berubah), jadi keadaan alur AI room sebelumnya dibuang di sini.
+  const [stateRoomId, setStateRoomId] = useState(roomId);
+  if (stateRoomId !== roomId) {
+    setStateRoomId(roomId);
+    setTracked(null);
+    setFormOpen(false);
+    setNotice(undefined);
+    setServerErrors({});
+    setFailure(null);
+    setFailureRetry(true);
+    setConfirmDiscard(false);
+  }
 
   // Permintaan yang masih berjalan dari tab lain atau sebelum muat ulang (7F).
   const activeId = status.data?.active_generation_id ?? null;
@@ -149,10 +168,12 @@ export function useAiAssist({
     } else if (generation.status === "failed") {
       setLastValues(values);
       setFailure(failureMessage(generation.error_code));
+      setFailureRetry(failureRetryable(generation.error_code));
     } else if (generation.status === "cancelled") {
       setLastValues(values);
       if (generation.error_code === "confirmation_expired") {
         setFailure(CONFIRMATION_EXPIRED_MESSAGE);
+        setFailureRetry(true);
       }
     }
     // `openForm` dan `status` stabil untuk keperluan ini; pemicunya status permintaan.
@@ -162,7 +183,7 @@ export function useAiAssist({
   const open = async () => {
     if (!status.data || !(await beforeOpen())) return;
     setFailure(null);
-    openForm(lastValues ?? initialFormValues(status.data));
+    openForm(formValuesForRoom(roomId, status.data, last));
   };
 
   const submit = (values: AiFormValues) => {
@@ -249,9 +270,11 @@ export function useAiAssist({
         <Banner
           variant="danger"
           action={
-            <Button type="button" variant="secondary" size="sm" onClick={() => void open()}>
-              Coba lagi
-            </Button>
+            failureRetry ? (
+              <Button type="button" variant="secondary" size="sm" onClick={() => void open()}>
+                Coba lagi
+              </Button>
+            ) : undefined
           }
         >
           {failure}
@@ -290,7 +313,7 @@ export function useAiAssist({
             setFormOpen(next);
             if (!next) requestAnimationFrame(() => buttonRef.current?.focus());
           }}
-          initial={lastValues ?? initialFormValues(status.data)}
+          initial={formValuesForRoom(roomId, status.data, last)}
           subjects={status.data.subjects}
           remaining={status.data.remaining_today}
           dailyLimit={status.data.daily_limit}

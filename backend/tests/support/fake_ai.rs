@@ -50,11 +50,17 @@ impl Reply {
         )
     }
 
-    /// An Anthropic Messages answer whose forced tool call carries `input`,
-    /// with the token usage the adapter must record (S18).
+    /// An Anthropic Messages answer whose structured output
+    /// (`output_config.format`) is `input`, with the token usage the adapter
+    /// must record (S18). An empty `thinking` block comes first, as on models
+    /// whose thinking is always on.
     pub fn tool(input: Value, input_tokens: i64, output_tokens: i64) -> Self {
         Self::ok(json!({
-            "content": [{ "type": "tool_use", "name": "kirim_jawaban", "input": input }],
+            "content": [
+                { "type": "thinking", "thinking": "", "signature": "uji" },
+                { "type": "text", "text": input.to_string() },
+            ],
+            "stop_reason": "end_turn",
             "usage": { "input_tokens": input_tokens, "output_tokens": output_tokens },
         }))
     }
@@ -89,6 +95,11 @@ pub struct Behaviour {
     pub messages: Reply,
     /// Sleep before every answer, to exercise the timeout.
     pub delay: Duration,
+    /// A generation call whose body contains any of these strings is
+    /// answered `400 invalid_request_error`, like a model that refuses that
+    /// request shape (e.g. `"output_config"`: structured output refused).
+    /// Checked before the script, so refused calls leave it untouched.
+    pub refuse: Vec<&'static str>,
 }
 
 pub const DEFAULT_MODELS: [&str; 2] = ["model-a", "model-b"];
@@ -104,6 +115,7 @@ impl Default for Behaviour {
             chat: Reply::ok(json!({ "choices": [{ "message": { "content": "pong" } }] })),
             messages: Reply::ok(json!({ "content": [{ "type": "text", "text": "pong" }] })),
             delay: Duration::ZERO,
+            refuse: Vec::new(),
         }
     }
 }
@@ -158,6 +170,21 @@ async fn answer(
     let behaviour = shared.behaviour.lock().unwrap().clone();
     if !behaviour.delay.is_zero() {
         tokio::time::sleep(behaviour.delay).await;
+    }
+    let text = String::from_utf8_lossy(&body);
+    let refused = !matches!(endpoint, Endpoint::Models)
+        && behaviour.refuse.iter().any(|marker| text.contains(marker));
+    if refused {
+        let error = json!({ "error": {
+            "type": "invalid_request_error",
+            "message": "bentuk permintaan ini tidak didukung model",
+        } });
+        return (
+            StatusCode::BAD_REQUEST,
+            [(header::CONTENT_TYPE, "application/json")],
+            error.to_string(),
+        )
+            .into_response();
     }
     // Scripted answers go to generation calls first; the model list keeps
     // its fixed answer so a connection test never eats the script.

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT c.provider, c.base_url, c.model, c.api_key_ciphertext, c.api_key_hint,\n                  c.key_version,\n                  c.daily_limit, c.max_questions_per_request, c.monthly_token_limit,\n                  c.enabled, c.consented_at,\n                  c.consented_by, u.full_name AS \"consented_by_name?\",\n                  c.verified_fingerprint, c.verified_at, c.last_error_code,\n                  c.last_error_at, c.updated_at\n           FROM ai_config c\n           LEFT JOIN users u ON u.id = c.consented_by\n           WHERE c.id = 1",
+  "query": "SELECT c.provider, c.base_url, c.model, c.api_key_ciphertext, c.api_key_hint,\n                  c.key_version,\n                  c.daily_limit, c.max_questions_per_request, c.monthly_token_limit,\n                  c.enabled, c.consented_at,\n                  c.consented_by, u.full_name AS \"consented_by_name?\",\n                  c.verified_fingerprint, c.verified_at, c.last_error_code,\n                  c.last_error_at, c.verified_mode, c.updated_at\n           FROM ai_config c\n           LEFT JOIN users u ON u.id = c.consented_by\n           WHERE c.id = 1",
   "describe": {
     "columns": [
       {
@@ -90,6 +90,11 @@
       },
       {
         "ordinal": 17,
+        "name": "verified_mode",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 18,
         "name": "updated_at",
         "type_info": "Timestamptz"
       }
@@ -115,8 +120,9 @@
       false,
       true,
       true,
+      true,
       false
     ]
   },
-  "hash": "5fe88b19e1a2e96af90c0c3563d56448f4d46739b57960aa60f8330a77d42ff4"
+  "hash": "85f31f1048605f49a9a2670afd40eb9580ae97b7a5572f094301c3ee4c8bb4f6"
 }

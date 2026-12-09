@@ -73,6 +73,9 @@ describe("problemCause", () => {
       last_error_at: "2026-11-28T03:00:00Z",
     };
     expect(problemCause(problem)).toBe(CONNECTION_FAILURE_MESSAGES.quota_exceeded);
+    expect(problemCause({ ...problem, last_error_code: "model_unsupported" })).toBe(
+      "Model ini tidak bisa dipakai untuk membuat soal. Pilih model lain.",
+    );
     expect(problemCause({ ...problem, last_error_code: "provider_error" })).toMatch(
       /^Panggilan terakhir gagal /,
     );

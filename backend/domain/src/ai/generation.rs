@@ -44,10 +44,14 @@ pub const DRAFT_TTL: Duration = Duration::hours(24);
 /// the one-request-per-teacher slot after this long.
 pub const CONFIRMATION_TTL: Duration = Duration::minutes(10);
 
-/// Output cap of the relevance call.
-pub const RELEVANCE_MAX_TOKENS: u32 = 400;
-/// Hard ceiling of the generate call, whatever the request asks for.
-pub const GENERATE_MAX_TOKENS_CAP: u32 = 14_000;
+/// Extra output room for models that think before answering (thinking or
+/// reasoning tokens count against the same cap). Billed only when used.
+pub const THINKING_HEADROOM_TOKENS: u32 = 2_000;
+/// Output cap of the relevance call: 400 for the answer plus the headroom.
+pub const RELEVANCE_MAX_TOKENS: u32 = 400 + THINKING_HEADROOM_TOKENS;
+/// Hard ceiling of the generate call, whatever the request asks for: the
+/// largest request (50 questions, 5 options) plus the thinking headroom.
+pub const GENERATE_MAX_TOKENS_CAP: u32 = 16_000;
 /// Transient provider failures are retried this many times.
 pub const TRANSIENT_RETRIES: u32 = 2;
 /// An answer that does not match the schema is asked for once more.
@@ -239,6 +243,9 @@ pub enum GenerationErrorCode {
     InvalidOutput,
     /// The provider refused or stayed unreachable after the retries.
     ProviderError,
+    /// The school's AI configuration needs the super admin: key, balance,
+    /// model name, or a model that refuses every request shape.
+    ConfigError,
     /// `AI_TIMEOUT_SECONDS` passed.
     Timeout,
     /// The application restarted while the request was running.
@@ -252,6 +259,7 @@ impl GenerationErrorCode {
         match self {
             Self::InvalidOutput => "invalid_output",
             Self::ProviderError => "provider_error",
+            Self::ConfigError => "config_error",
             Self::Timeout => "timeout",
             Self::Interrupted => "interrupted",
             Self::ConfirmationExpired => "confirmation_expired",
@@ -262,6 +270,7 @@ impl GenerationErrorCode {
         [
             Self::InvalidOutput,
             Self::ProviderError,
+            Self::ConfigError,
             Self::Timeout,
             Self::Interrupted,
             Self::ConfirmationExpired,
@@ -497,6 +506,7 @@ pub fn generate_max_tokens(question_count: u32, option_count: u32) -> u32 {
     const PER_OPTION: u32 = 30;
     let per_question = PER_QUESTION.saturating_add(PER_OPTION.saturating_mul(option_count));
     OVERHEAD
+        .saturating_add(THINKING_HEADROOM_TOKENS)
         .saturating_add(question_count.saturating_mul(per_question))
         .min(GENERATE_MAX_TOKENS_CAP)
 }
@@ -693,6 +703,7 @@ mod tests {
         for code in [
             GenerationErrorCode::InvalidOutput,
             GenerationErrorCode::ProviderError,
+            GenerationErrorCode::ConfigError,
             GenerationErrorCode::Timeout,
             GenerationErrorCode::Interrupted,
             GenerationErrorCode::ConfirmationExpired,
@@ -854,12 +865,14 @@ mod tests {
 
     #[test]
     fn max_tokens_grows_with_the_request_and_is_capped() {
-        assert_eq!(generate_max_tokens(1, 4), 300 + 240);
-        assert_eq!(generate_max_tokens(10, 4), 300 + 2400);
+        let base = 300 + THINKING_HEADROOM_TOKENS;
+        assert_eq!(generate_max_tokens(1, 4), base + 240);
+        assert_eq!(generate_max_tokens(10, 4), base + 2400);
         assert!(generate_max_tokens(10, 5) > generate_max_tokens(10, 3));
-        assert_eq!(generate_max_tokens(30, 5), 300 + 30 * 270);
-        // The largest request a school can allow still fits under the cap.
-        assert_eq!(generate_max_tokens(50, 5), 300 + 50 * 270);
+        assert_eq!(generate_max_tokens(30, 5), base + 30 * 270);
+        // The largest request a school can allow, headroom included, still
+        // fits under the cap.
+        assert_eq!(generate_max_tokens(50, 5), base + 50 * 270);
         assert!(generate_max_tokens(50, 5) <= GENERATE_MAX_TOKENS_CAP);
         assert_eq!(
             generate_max_tokens(u32::MAX, u32::MAX),

@@ -56,6 +56,8 @@ pub struct VerifiedTest {
     pub models: Vec<String>,
     /// Model proven by a probe request (typed manually, FR-79).
     pub probed_model: Option<String>,
+    /// Request shape the probe of `probed_model` was answered in.
+    pub probed_mode: Option<provider::OutputMode>,
     pub tested_at: OffsetDateTime,
 }
 

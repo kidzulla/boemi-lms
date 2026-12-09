@@ -9,6 +9,7 @@ import {
   aiButtonHint,
   aiButtonState,
   failureMessage,
+  failureRetryable,
   initialFormValues,
   maxQuestionCount,
   requestSummary,
@@ -114,6 +115,15 @@ describe("aturan Buat soal dengan AI", () => {
     expect(failureMessage("invalid_output")).toContain("belum sesuai format");
     expect(failureMessage("provider_error")).toContain("Soal belum berhasil dibuat");
     expect(failureMessage("interrupted")).toBe(failureMessage(null));
+  });
+
+  it("galat pengaturan mengarahkan ke admin tanpa menawarkan coba lagi", () => {
+    const message = failureMessage("config_error");
+    expect(message).toContain("Hubungi admin sekolah");
+    expect(message).not.toContain("Coba lagi");
+    expect(failureRetryable("config_error")).toBe(false);
+    expect(failureRetryable("provider_error")).toBe(true);
+    expect(failureRetryable(null)).toBe(true);
   });
 
   it("Terima semua hanya mengenai draf yang belum diputuskan", () => {

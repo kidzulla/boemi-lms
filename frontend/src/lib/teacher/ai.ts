@@ -55,11 +55,21 @@ const FAILURE_MESSAGES: Partial<Record<AiGenerationErrorCode, string>> = {
     "AI tidak menjawab dalam 2 menit. Coba lagi sebentar lagi. Jatah hari ini tidak berkurang.",
   invalid_output:
     "Soal dari AI belum sesuai format. Coba lagi, atau minta admin sekolah mengganti model AI. Jatah hari ini tidak berkurang.",
+  config_error:
+    "Soal belum bisa dibuat karena pengaturan AI sekolah perlu diperiksa. Hubungi admin sekolah. Jatah hari ini tidak berkurang.",
 };
 
 /** Pesan banner untuk permintaan yang berakhir `failed` (7A, 7B). */
 export function failureMessage(code: AiGenerationErrorCode | null | undefined): string {
   return (code && FAILURE_MESSAGES[code]) || FAILURE_GENERIC;
+}
+
+/**
+ * Mencoba lagi tidak membantu bila pengaturan AI sekolah yang bermasalah
+ * (key, saldo, atau model): banner tidak menawarkan "Coba lagi".
+ */
+export function failureRetryable(code: AiGenerationErrorCode | null | undefined): boolean {
+  return code !== "config_error";
 }
 
 export const DIFFICULTY_OPTIONS: { value: AiDifficulty; label: string }[] = [
@@ -127,6 +137,26 @@ export function initialFormValues(
       maxQuestionCount(status.room_capacity_left, status.max_questions_per_request),
     ),
   };
+}
+
+/** Isian terakhir guru beserta room tempat isian itu dibuat. */
+export interface RoomFormValues {
+  roomId: string;
+  values: AiFormValues;
+}
+
+/**
+ * Isian saat form dibuka di room `roomId`: isian terakhir guru hanya bila
+ * dibuat di room yang sama (Ubah topik, Coba lagi, buka ulang form). Isian
+ * dari room lain tidak pernah terbawa; room baru selalu mulai dari mapel dan
+ * kelas sasaran room itu (`suggested_subject`, `suggested_grade`).
+ */
+export function formValuesForRoom(
+  roomId: string,
+  status: Parameters<typeof initialFormValues>[0],
+  last: RoomFormValues | null,
+): AiFormValues {
+  return last?.roomId === roomId ? last.values : initialFormValues(status);
 }
 
 export const FORM_FIELD_ORDER = [

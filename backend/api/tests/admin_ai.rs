@@ -472,6 +472,179 @@ async fn changing_provider_replaces_config_and_asks_consent_again() {
     assert_eq!(consents, 2);
 }
 
+// --- Anthropic probe shape -------------------------------------------------
+
+/// The connection test sends what a generate call sends, so a parameter the
+/// model rejects (claude-fable-5-2: forced tool_choice, prefill, sampling,
+/// explicit thinking) fails the test instead of the first teacher request.
+#[tokio::test]
+async fn anthropic_probe_uses_the_generate_request_shape() {
+    let ctx = Ctx::new().await;
+    let res = ctx
+        .test(json!({ "provider": "anthropic", "api_key": KEY, "model": "claude-fable-5-2" }))
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.json);
+    assert_eq!(res.json.unwrap()["model_verified"], true);
+    let probe = ctx.fake.seen().pop().unwrap();
+    assert_eq!(probe.path, "/v1/messages");
+    let body: Value = serde_json::from_str(&probe.body).unwrap();
+    assert_eq!(body["model"], "claude-fable-5-2");
+    for rejected in [
+        "tool_choice",
+        "tools",
+        "temperature",
+        "top_p",
+        "top_k",
+        "thinking",
+    ] {
+        assert!(body.get(rejected).is_none(), "{rejected} terkirim");
+    }
+    assert_eq!(body["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(body["messages"][0]["role"], "user");
+    assert_eq!(body["output_config"]["format"]["type"], "json_schema");
+    assert!(body["output_config"]["format"]["schema"]["properties"].is_object());
+}
+
+/// A model that refuses the request shape fails the test with a fixed
+/// reason; a model that only lacks structured output is asked again without
+/// it, exactly like a generate call.
+#[tokio::test]
+async fn anthropic_probe_falls_back_like_generate_and_fails_when_generate_would() {
+    let ctx = Ctx::new().await;
+    ctx.fake.push(Reply::error(
+        400,
+        "invalid_request_error",
+        "output_config.format: not supported",
+    ));
+    let res = ctx
+        .test(json!({ "provider": "anthropic", "api_key": KEY, "model": "model-a" }))
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.json);
+    let seen = ctx.fake.seen();
+    let calls: Vec<Value> = seen
+        .iter()
+        .filter(|call| call.path == "/v1/messages")
+        .map(|call| serde_json::from_str(&call.body).unwrap())
+        .collect();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].get("output_config").is_some());
+    assert!(calls[1].get("output_config").is_none());
+
+    // Every shape refused: the test fails, without the provider's text.
+    ctx.fake.reset();
+    ctx.fake.forget_seen();
+    ctx.fake.set(|b| {
+        b.messages = Reply::error(400, "invalid_request_error", PROVIDER_TEXT);
+    });
+    let res = ctx
+        .test(json!({ "provider": "anthropic", "api_key": KEY, "model": "model-a" }))
+        .await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(res.code(), Some("AI_CONNECTION_FAILED"));
+    assert_eq!(reason(&res), Some("model_unsupported"));
+    // Every rung was tried once: structured, forced tool, auto tool, prompt.
+    let calls = ctx
+        .fake
+        .seen()
+        .iter()
+        .filter(|call| call.path == "/v1/messages")
+        .count();
+    assert_eq!(calls, 4);
+    assert!(!res.json.unwrap().to_string().contains(PROVIDER_TEXT));
+}
+
+/// The temuan of 2026-12-09: the model was picked from the list, so the test
+/// never probed it, and the first teacher request failed. Saving a changed
+/// connection now proves a request shape first.
+#[tokio::test]
+async fn saving_a_listed_model_proves_a_request_shape_first() {
+    let ctx = Ctx::new().await;
+    let res = ctx
+        .test(json!({ "provider": "anthropic", "api_key": KEY }))
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.json);
+    // model-a is listed, but refuses every shape.
+    ctx.fake.set(|b| b.refuse = vec!["messages"]);
+    let res = ctx.save(anthropic(Some(KEY), "model-a")).await;
+    assert_eq!(
+        res.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{:?}",
+        res.json
+    );
+    assert_eq!(res.code(), Some("AI_CONNECTION_FAILED"));
+    assert_eq!(reason(&res), Some("model_unsupported"));
+    assert_eq!(ctx.config().await["status"], "not_configured");
+
+    // Only structured output refused: saved, with the shape that answered.
+    ctx.fake.set(|b| b.refuse = vec!["output_config"]);
+    let res = ctx.save(anthropic(Some(KEY), "model-a")).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.json);
+    let mode: Option<String> = sqlx::query_scalar("SELECT verified_mode FROM ai_config")
+        .fetch_one(ctx.app.pool())
+        .await
+        .unwrap();
+    assert_eq!(mode.as_deref(), Some("anthropic.forced_tool"));
+
+    // Saving limits on the unchanged connection calls nobody and keeps it.
+    ctx.fake.forget_seen();
+    let mut limits = anthropic(None, "model-a");
+    limits["daily_limit"] = json!(9);
+    let res = ctx.save(limits).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.json);
+    assert_eq!(ctx.fake.hits(), 0);
+    let mode: Option<String> = sqlx::query_scalar("SELECT verified_mode FROM ai_config")
+        .fetch_one(ctx.app.pool())
+        .await
+        .unwrap();
+    assert_eq!(mode.as_deref(), Some("anthropic.forced_tool"));
+}
+
+/// OpenAI-compatible endpoints get the same negotiation: a refused
+/// `json_schema`, then a refused `max_tokens`, end on the shape that works.
+#[tokio::test]
+async fn openai_compatible_probe_negotiates_format_and_token_field() {
+    let ctx = Ctx::new().await;
+    ctx.fake.set(|b| {
+        b.models = Reply::Html(404, "not found");
+        b.refuse = vec!["json_schema", "\"max_tokens\""];
+    });
+    let res = ctx
+        .test(json!({
+            "provider": "custom", "base_url": "https://ai.contoh.com/v1",
+            "api_key": KEY, "model": "model-sekolah",
+        }))
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.json);
+    let bodies: Vec<Value> = ctx
+        .fake
+        .seen()
+        .iter()
+        .filter(|call| call.path == "/chat/completions")
+        .map(|call| serde_json::from_str(&call.body).unwrap())
+        .collect();
+    let last = bodies.last().unwrap();
+    assert_eq!(last["response_format"]["type"], "json_object");
+    assert!(last.get("max_completion_tokens").is_some());
+    assert!(last.get("max_tokens").is_none());
+    for body in &bodies {
+        for rejected in ["temperature", "top_p", "seed", "tools", "tool_choice"] {
+            assert!(body.get(rejected).is_none(), "{rejected} terkirim");
+        }
+    }
+
+    let res = ctx.save(custom(Some(KEY), "model-sekolah")).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.json);
+    let mode: Option<String> = sqlx::query_scalar("SELECT verified_mode FROM ai_config")
+        .fetch_one(ctx.app.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        mode.as_deref(),
+        Some("openai.json_object.max_completion_tokens")
+    );
+}
+
 // --- custom endpoint and SSRF guard ---------------------------------------
 
 #[tokio::test]

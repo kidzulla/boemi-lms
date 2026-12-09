@@ -136,6 +136,10 @@ pub enum ConnectionFailure {
     NotOpenaiCompatible,
     Timeout,
     ModelNotFound,
+    /// The model answered, but refused every request shape the server can
+    /// send (structured output, tool, plain prompt): it cannot write
+    /// questions through this application.
+    ModelUnsupported,
 }
 
 impl ConnectionFailure {
@@ -147,6 +151,7 @@ impl ConnectionFailure {
             Self::NotOpenaiCompatible => "not_openai_compatible",
             Self::Timeout => "timeout",
             Self::ModelNotFound => "model_not_found",
+            Self::ModelUnsupported => "model_unsupported",
         }
     }
 
@@ -165,6 +170,9 @@ impl ConnectionFailure {
             }
             Self::Timeout => "Penyedia AI tidak menjawab dalam 15 detik. Coba lagi sebentar lagi.",
             Self::ModelNotFound => "Model tidak ditemukan di penyedia ini. Periksa nama modelnya.",
+            Self::ModelUnsupported => {
+                "Model ini tidak bisa dipakai untuk membuat soal. Pilih model lain."
+            }
         }
     }
 }

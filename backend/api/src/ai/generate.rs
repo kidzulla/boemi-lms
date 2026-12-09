@@ -6,7 +6,10 @@
 //! eval (`ai-eval`) runs exactly the code the application runs.
 
 use std::{
-    sync::atomic::{AtomicI64, Ordering},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicI64, Ordering},
+    },
     time::Duration,
 };
 
@@ -24,8 +27,28 @@ use super::{
         GENERATE_SCHEMA_NAME, RELEVANCE_SCHEMA_NAME, generate_prompt, generate_schema,
         parse_questions, parse_relevance, relevance_prompt, relevance_schema,
     },
-    provider::{AiProvider, GenerateError, GenerateRequest, Usage},
+    provider::{AiProvider, GenerateError, GenerateRequest, OutputMode, Usage},
 };
+
+/// The request shape the model accepts, shared by both calls of one request:
+/// seeded from `ai_config.verified_mode`, updated by every answer, so the
+/// second call does not pay again for rungs the first one found refused.
+#[derive(Debug, Default)]
+pub struct ModeMemory(Mutex<Option<OutputMode>>);
+
+impl ModeMemory {
+    pub fn new(mode: Option<OutputMode>) -> Self {
+        Self(Mutex::new(mode))
+    }
+
+    pub fn get(&self) -> Option<OutputMode> {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set(&self, mode: OutputMode) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(mode);
+    }
+}
 
 /// Tokens reported by the provider so far. Shared with the caller, so the
 /// tokens of calls that already answered are still recorded when the request
@@ -95,6 +118,7 @@ pub struct CallSettings<'a> {
     /// Budget of one HTTP call; the whole request has its own deadline.
     pub call_timeout: Duration,
     pub pace: RetryPace,
+    pub mode: &'a ModeMemory,
 }
 
 /// Names how an answer missed the schema, for the log: a fixed label derived
@@ -136,6 +160,7 @@ async fn call_structured<P, T>(
     parse: impl Fn(&str) -> Result<T, SchemaMismatch>,
     meter: &UsageMeter,
     pace: RetryPace,
+    memory: &ModeMemory,
 ) -> Result<T, CallFailure>
 where
     P: AiProvider + Sync,
@@ -143,9 +168,14 @@ where
     let mut transient_retries = 0;
     let mut schema_retries = 0;
     loop {
-        match provider.generate(request).await {
+        let attempt = GenerateRequest {
+            mode: memory.get(),
+            ..*request
+        };
+        match provider.generate(&attempt).await {
             Ok(output) => {
                 meter.add(output.usage);
+                memory.set(output.mode);
                 match parse(&output.text) {
                     Ok(value) => return Ok(value),
                     Err(SchemaMismatch) => {
@@ -157,6 +187,7 @@ where
                             truncated = output.truncated,
                             output_tokens = output.usage.output_tokens,
                             max_tokens = request.max_tokens,
+                            mode = output.mode.as_str(),
                             retry,
                             "jawaban provider AI tidak cocok skema"
                         );
@@ -199,8 +230,17 @@ pub async fn check_relevance<P: AiProvider + Sync>(
         schema: &schema,
         max_tokens: RELEVANCE_MAX_TOKENS,
         timeout: settings.call_timeout,
+        mode: None,
     };
-    call_structured(provider, &request, parse_relevance, meter, settings.pace).await
+    call_structured(
+        provider,
+        &request,
+        parse_relevance,
+        meter,
+        settings.pace,
+        settings.mode,
+    )
+    .await
 }
 
 /// Call 2: the questions, as `soal-pg-v2`. The caller still runs
@@ -223,8 +263,17 @@ pub async fn generate_questions<P: AiProvider + Sync>(
             u32::try_from(params.option_count).unwrap_or(0),
         ),
         timeout: settings.call_timeout,
+        mode: None,
     };
-    call_structured(provider, &request, parse_questions, meter, settings.pace).await
+    call_structured(
+        provider,
+        &request,
+        parse_questions,
+        meter,
+        settings.pace,
+        settings.mode,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -240,6 +289,7 @@ mod tests {
     struct Scripted {
         replies: Mutex<Vec<Result<GenerateOutput, GenerateError>>>,
         seen: Mutex<Vec<(String, String, u32)>>,
+        modes: Mutex<Vec<Option<OutputMode>>>,
     }
 
     impl Scripted {
@@ -248,6 +298,7 @@ mod tests {
             Self {
                 replies: Mutex::new(replies),
                 seen: Mutex::new(Vec::new()),
+                modes: Mutex::new(Vec::new()),
             }
         }
 
@@ -261,14 +312,15 @@ mod tests {
             Ok(None)
         }
 
-        async fn probe(&self, _model: &str) -> ProviderResult<()> {
-            Ok(())
+        async fn probe(&self, _model: &str) -> ProviderResult<OutputMode> {
+            Ok(OutputMode::FakeStructured)
         }
 
         async fn generate(
             &self,
             request: &GenerateRequest<'_>,
         ) -> Result<GenerateOutput, GenerateError> {
+            self.modes.lock().expect("lock").push(request.mode);
             self.seen.lock().expect("lock").push((
                 request.schema_name.to_owned(),
                 request.prompt.to_owned(),
@@ -299,6 +351,8 @@ mod tests {
             model: "model-uji",
             call_timeout: Duration::from_secs(5),
             pace: RetryPace::Fast,
+            // A fresh memory per test; leaked so the settings stay `'static`.
+            mode: Box::leak(Box::new(ModeMemory::default())),
         }
     }
 
@@ -310,6 +364,7 @@ mod tests {
                 output_tokens: output,
             },
             truncated: false,
+            mode: OutputMode::FakeStructured,
         })
     }
 
@@ -447,6 +502,28 @@ mod tests {
         let seen = provider.seen.lock().expect("lock");
         assert_eq!(seen[0].0, "relevansi-v1");
         assert_eq!(seen[0].2, RELEVANCE_MAX_TOKENS);
+    }
+
+    #[tokio::test]
+    async fn the_mode_that_answered_carries_over_to_the_next_call() {
+        let prompt_mode = Ok(GenerateOutput {
+            mode: OutputMode::FakePrompt,
+            ..answer(RELEVANT, 1, 1).expect("ok")
+        });
+        let provider = Scripted::new(vec![prompt_mode, answer(QUESTIONS, 1, 1)]);
+        let meter = UsageMeter::default();
+        let settings = settings();
+        check_relevance(&provider, &params(), settings, &meter)
+            .await
+            .expect("valid");
+        assert_eq!(settings.mode.get(), Some(OutputMode::FakePrompt));
+        generate_questions(&provider, &params(), settings, &meter)
+            .await
+            .expect("valid");
+        let modes = provider.modes.lock().expect("lock").clone();
+        assert_eq!(modes, vec![None, Some(OutputMode::FakePrompt)]);
+        // The second answer came back in the structured mode: remembered too.
+        assert_eq!(settings.mode.get(), Some(OutputMode::FakeStructured));
     }
 
     #[test]

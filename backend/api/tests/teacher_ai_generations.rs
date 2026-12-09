@@ -9,7 +9,7 @@ use axum::{
     Router,
     http::{Method, StatusCode},
 };
-use boemi_domain::auth::Role;
+use boemi_domain::{ai::generation::THINKING_HEADROOM_TOKENS, auth::Role};
 use boemi_test_support::{
     AI_SECRET_KEY, DEFAULT_PASSWORD, TeacherFixture, TestApp, TestRequest, TestResponse,
     UserBuilder,
@@ -425,18 +425,35 @@ async fn provider_only_receives_the_question_parameters() {
         }
         let body: Value = serde_json::from_str(&call.body).unwrap();
         assert_eq!(body["model"], "model-a");
-        assert_eq!(body["tool_choice"]["type"], "tool");
-        assert!(body["tools"][0]["input_schema"]["properties"].is_object());
+        // Only parameters every current model accepts (claude-fable-5-2
+        // rejects forced tool_choice, prefill, sampling, explicit thinking).
+        for rejected in [
+            "tool_choice",
+            "tools",
+            "temperature",
+            "top_p",
+            "top_k",
+            "thinking",
+        ] {
+            assert!(body.get(rejected).is_none(), "{rejected} terkirim");
+        }
+        assert_eq!(body["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(body["output_config"]["format"]["type"], "json_schema");
+        assert!(body["output_config"]["format"]["schema"]["properties"].is_object());
     }
     let first: Value = serde_json::from_str(&seen[0].body).unwrap();
     let second: Value = serde_json::from_str(&seen[1].body).unwrap();
-    assert_eq!(first["max_tokens"], 400);
-    assert_eq!(second["max_tokens"], 300 + 3 * (120 + 30 * 4));
+    assert_eq!(first["max_tokens"], 400 + THINKING_HEADROOM_TOKENS);
     assert_eq!(
-        second["tools"][0]["input_schema"]["properties"]["questions"]["items"]["properties"]["options"]
-            ["maxItems"],
-        4
+        second["max_tokens"],
+        300 + THINKING_HEADROOM_TOKENS + 3 * (120 + 30 * 4)
     );
+    // Counts and lengths are not part of structured output; the server
+    // enforces them when it validates the answer.
+    let options = &second["output_config"]["format"]["schema"]["properties"]["questions"]["items"]
+        ["properties"]["options"];
+    assert_eq!(options["type"], "array");
+    assert!(options.get("maxItems").is_none());
     // The key never appears in what the teacher receives.
     assert!(!done.to_string().contains(KEY));
     assert!(!ctx.status().await.to_string().contains(KEY));
@@ -547,7 +564,7 @@ async fn rejected_key_fails_at_once_and_marks_the_feature_as_problem() {
         ])
         .await;
     assert_eq!(failed["status"], "failed", "{failed}");
-    assert_eq!(failed["error_code"], "provider_error");
+    assert_eq!(failed["error_code"], "config_error");
     assert_eq!(ctx.fake.hits(), 1, "galat permanen tidak dicoba ulang");
     assert!(!failed.to_string().contains(PROVIDER_SECRET_TEXT));
     ctx.fake.reset();
@@ -564,6 +581,110 @@ async fn rejected_key_fails_at_once_and_marks_the_feature_as_problem() {
     let res = ctx.start(params()).await;
     assert_eq!(res.status, StatusCode::CONFLICT);
     assert_eq!(res.code(), Some("AI_DISABLED"));
+}
+
+async fn verified_mode(app: &TestApp) -> Option<String> {
+    sqlx::query_scalar("SELECT verified_mode FROM ai_config")
+        .fetch_one(app.pool())
+        .await
+        .unwrap()
+}
+
+fn message_bodies(fake: &FakeAi) -> Vec<Value> {
+    fake.seen()
+        .iter()
+        .filter(|call| call.path == "/v1/messages")
+        .map(|call| serde_json::from_str(&call.body).unwrap())
+        .collect()
+}
+
+/// The model stopped accepting structured output and forced tools after the
+/// configuration was saved: the request steps down, succeeds, and the next
+/// request starts on the shape that worked.
+#[tokio::test]
+async fn refused_request_shapes_step_down_and_the_working_one_is_remembered() {
+    let ctx = Ctx::connected().await;
+    assert_eq!(
+        verified_mode(&ctx.app).await.as_deref(),
+        Some("anthropic.structured")
+    );
+    ctx.fake
+        .set(|b| b.refuse = vec!["output_config", "tool_choice"]);
+    let done = ctx
+        .run(vec![relevance("relevant"), three_questions()])
+        .await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    let calls = message_bodies(&ctx.fake);
+    // Relevance: structured (400), forced tool (400), auto tool (answer).
+    // Questions: straight to auto tool.
+    assert_eq!(calls.len(), 4);
+    assert!(calls[0].get("output_config").is_some());
+    assert_eq!(calls[1]["tool_choice"]["type"], "tool");
+    for call in &calls[2..] {
+        assert!(call.get("tool_choice").is_none());
+        assert!(call["tools"][0]["input_schema"].is_object());
+    }
+    assert_eq!(
+        verified_mode(&ctx.app).await.as_deref(),
+        Some("anthropic.auto_tool")
+    );
+    // Quota counted once, nothing marked as a problem.
+    let status = ctx.status().await;
+    assert_eq!(status["available"], true);
+    assert_eq!(status["remaining_today"], 49);
+
+    ctx.fake.forget_seen();
+    let done = ctx
+        .run(vec![relevance("relevant"), three_questions()])
+        .await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    assert_eq!(
+        message_bodies(&ctx.fake).len(),
+        2,
+        "tidak membayar penolakan lagi"
+    );
+}
+
+/// No shape known and every shape refused: the model cannot be used. The
+/// teacher is sent to the super admin, the feature becomes "Bermasalah".
+#[tokio::test]
+async fn model_refusing_every_shape_fails_as_a_configuration_problem() {
+    let ctx = Ctx::connected().await;
+    sqlx::query("UPDATE ai_config SET verified_mode = NULL")
+        .execute(ctx.app.pool())
+        .await
+        .unwrap();
+    ctx.fake.set(|b| b.refuse = vec!["messages"]);
+    let failed = ctx.run(vec![relevance("relevant")]).await;
+    assert_eq!(failed["status"], "failed", "{failed}");
+    assert_eq!(failed["error_code"], "config_error");
+    assert_eq!(message_bodies(&ctx.fake).len(), 4, "satu kali per bentuk");
+    assert_eq!(ctx.fake.pending(), 1, "jawaban tidak pernah diminta");
+    let status = ctx.status().await;
+    assert_eq!(status["unavailable_reason"], "problem");
+    assert_eq!(status["remaining_today"], 50);
+    let config = ctx.admin(Method::GET, "/admin/ai", None).await;
+    assert_eq!(config["last_error_code"], "model_unsupported");
+}
+
+/// A known shape refused for one request (with every other shape): that
+/// request fails as a provider error, but the configuration that worked is
+/// not switched off for the whole school.
+#[tokio::test]
+async fn known_shape_refused_once_fails_the_request_only() {
+    let ctx = Ctx::connected().await;
+    ctx.fake.set(|b| b.refuse = vec!["messages"]);
+    let failed = ctx.run(vec![relevance("relevant")]).await;
+    assert_eq!(failed["status"], "failed", "{failed}");
+    assert_eq!(failed["error_code"], "provider_error");
+    assert_eq!(message_bodies(&ctx.fake).len(), 4);
+    ctx.fake.reset();
+    let status = ctx.status().await;
+    assert_eq!(status["available"], true);
+    assert_eq!(
+        verified_mode(&ctx.app).await.as_deref(),
+        Some("anthropic.structured")
+    );
 }
 
 #[tokio::test]

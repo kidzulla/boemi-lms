@@ -24,7 +24,7 @@ use std::{
 
 use anyhow::{Context, bail};
 use boemi_api::ai::{
-    generate::{CallSettings, RetryPace, UsageMeter, check_relevance},
+    generate::{CallSettings, ModeMemory, RetryPace, UsageMeter, check_relevance},
     net::{guarded_client, validate_base_url},
     pricing::effective_price,
     prompt::{GENERATE_SCHEMA_NAME, generate_prompt, generate_schema, parse_questions},
@@ -182,10 +182,13 @@ async fn main() -> anyhow::Result<()> {
         base_url.as_deref(),
         key,
     );
+    // The shape the model accepts is learned once and reused, as in the app.
+    let memory = ModeMemory::default();
     let settings = CallSettings {
         model: &cli.model,
         call_timeout: CALL_TIMEOUT,
         pace: RetryPace::Standard,
+        mode: &memory,
     };
 
     let mut totals = Totals::default();
@@ -238,6 +241,7 @@ async fn main() -> anyhow::Result<()> {
                             u32::try_from(case.params.option_count).unwrap_or(0),
                         ),
                         timeout: CALL_TIMEOUT,
+                        mode: memory.get(),
                     };
                     let requested = usize::try_from(case.params.question_count).unwrap_or(0);
                     totals.requested += requested;

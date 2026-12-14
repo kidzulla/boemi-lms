@@ -1,13 +1,16 @@
-import { Check, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { Check, ImageOff, Pencil, Plus, RotateCcw, Trash2, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 
 import type { AiDraft } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { StatusBadge, type StatusKind } from "@/components/ui/status-badge";
 import {
+  AI_FIGURE_REMOVE,
+  AI_FIGURE_WARNING,
   DRAFT_BODY_MAX,
   DRAFT_OPTIONS_MAX,
   DRAFT_OPTIONS_MIN,
+  figureAlt,
   validateDraft,
   type DraftDecision,
 } from "@/lib/teacher";
@@ -28,6 +31,8 @@ export interface ReviewDraftCardProps {
   onApply: (draft: AiDraft) => void;
   onDiscard: () => void;
   onRestore: () => void;
+  /** "Hapus gambar" (S20): soalnya tetap, gambarnya tidak ikut disimpan. */
+  onRemoveImage?: () => void;
 }
 
 const BADGE: Record<DraftDecision, StatusKind> = {
@@ -46,7 +51,9 @@ const INPUT =
  * Satu draf soal di layar "Tinjau draf soal" (frame 6A, 6B). State: belum
  * diputuskan, diterima, diubah, dibuang (dilipat, bisa dikembalikan), dan
  * mode Ubah dengan galat validasi. Teks dari AI selalu teks biasa dan tidak
- * dipotong; kunci ditandai warna semantik + ikon + teks "Kunci".
+ * dipotong; kunci ditandai warna semantik + ikon + teks "Kunci". Draf
+ * bergambar (S20) menampilkan gambar soal dari server (WebP, bukan SVG dari
+ * AI) dengan peringatan dan tombol Hapus gambar; opsi tidak pernah bergambar.
  */
 export function ReviewDraftCard({
   number,
@@ -60,6 +67,7 @@ export function ReviewDraftCard({
   onApply,
   onDiscard,
   onRestore,
+  onRemoveImage,
 }: ReviewDraftCardProps) {
   const headingId = `draft-${number}-title`;
   const accepted = decision === "accepted" || decision === "modified";
@@ -104,6 +112,14 @@ export function ReviewDraftCard({
       ) : (
         <>
           <p className={cn("text-base text-text", TEXT)}>{draft.body}</p>
+          {draft.image_key ? (
+            <DraftFigure
+              number={number}
+              draft={draft}
+              disabled={disabled}
+              onRemove={onRemoveImage}
+            />
+          ) : null}
           <ol className="flex flex-col gap-2" aria-label={`Pilihan jawaban draf ${number}`}>
             {draft.options.map((option, index) => (
               <li
@@ -152,6 +168,46 @@ export function ReviewDraftCard({
   );
 }
 
+/**
+ * Gambar soal pada draf: selalu dengan peringatan, karena pemeriksaan server
+ * tidak bisa menilai benar-tidaknya isi gambar.
+ */
+function DraftFigure({
+  number,
+  draft,
+  disabled = false,
+  onRemove,
+}: {
+  number: number;
+  draft: AiDraft;
+  disabled?: boolean;
+  onRemove?: () => void;
+}) {
+  return (
+    <figure className="flex flex-col gap-2">
+      {draft.image_url ? (
+        <img
+          src={draft.image_url}
+          alt={figureAlt(number)}
+          className="max-h-96 w-auto max-w-full self-start rounded-md border border-border bg-surface-muted object-contain"
+        />
+      ) : null}
+      <figcaption className="flex flex-wrap items-center justify-between gap-2">
+        <span className="flex min-w-0 items-start gap-2 text-sm text-warning-600">
+          <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          {AI_FIGURE_WARNING}
+        </span>
+        {onRemove ? (
+          <Button type="button" variant="ghost" size="sm" disabled={disabled} onClick={onRemove}>
+            <ImageOff aria-hidden="true" />
+            {AI_FIGURE_REMOVE}
+          </Button>
+        ) : null}
+      </figcaption>
+    </figure>
+  );
+}
+
 function DraftEditForm({
   number,
   draft,
@@ -175,6 +231,8 @@ function DraftEditForm({
 
   const apply = () => {
     const next: AiDraft = {
+      // The picture stays with the question while its text is edited.
+      ...draft,
       body: body.trim(),
       options: options.map((option) => ({ ...option, body: option.body.trim() })),
     };
@@ -209,6 +267,8 @@ function DraftEditForm({
           </span>
         </div>
       </div>
+
+      {draft.image_key ? <DraftFigure number={number} draft={draft} /> : null}
 
       <fieldset className="flex flex-col gap-2">
         <legend className="text-sm font-medium text-text">Pilihan jawaban</legend>

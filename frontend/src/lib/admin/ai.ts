@@ -60,6 +60,10 @@ export const PROBLEM_BANNER_TITLE = "Fitur AI bermasalah";
 export const CONSENT_TEXT =
   "Saya memahami bahwa kelas, mata pelajaran, topik, dan pengaturan soal akan dikirim ke penyedia AI yang dipilih untuk membuat soal. Data siswa dan nilai tidak dikirim. Biaya pemakaian ditagih penyedia AI ke akun sekolah.";
 export const COST_NOTE = "Perkiraan biaya. Tagihan sebenarnya mengikuti penyedia AI.";
+/** Sakelar gambar soal (S20, ADR-26); bawaannya mati. */
+export const FIGURES_LABEL = "Izinkan AI membuat gambar soal";
+export const FIGURES_HELP =
+  "Gambar berupa diagram sederhana, misalnya bangun datar atau grafik. Soal bergambar memakai lebih banyak token. Guru tetap memilih sendiri di setiap permintaan.";
 
 /** Keterangan di kartu Status fitur (FR-86). */
 export function statusDescription(config: AiConfigResponse): string {

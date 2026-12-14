@@ -1451,7 +1451,7 @@ async fn restart_fails_running_rows_and_housekeeping_clears_old_drafts() {
             .len(),
         1
     );
-    let report = boemi_api::services::housekeeping::run(pool, now)
+    let report = boemi_api::services::housekeeping::run(pool, &ctx.app.state().images, now)
         .await
         .unwrap();
     assert_eq!(report.ai_drafts_cleared, 1, "{report:?}");
@@ -1465,7 +1465,7 @@ async fn restart_fails_running_rows_and_housekeeping_clears_old_drafts() {
     assert!(left.contains(&(fresh, true)));
     assert!(left.contains(&(old, false)));
     assert_eq!(
-        boemi_api::services::housekeeping::run(pool, now)
+        boemi_api::services::housekeeping::run(pool, &ctx.app.state().images, now)
             .await
             .unwrap()
             .ai_drafts_cleared,
@@ -1646,4 +1646,445 @@ async fn unsaved_drafts_are_offered_again_and_can_be_discarded() {
         .await;
     assert_eq!(res.status, StatusCode::CREATED);
     assert_eq!(ctx.status().await["reviewable_generation_id"], Value::Null);
+}
+
+// ---------- S20: diagrams on AI drafts (ADR-26, `docs/TRD.md` 6.16) ----------
+
+/// A small diagram. `label` makes the picture (and so its content-hash key)
+/// unique: every test shares one image folder.
+fn figure(label: &str) -> String {
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300"><g fill="none" stroke="#111" stroke-width="3"><polygon points="60,240 340,240 60,60"/></g><text x="200" y="275" font-size="20" text-anchor="middle">{label}</text></svg>"##
+    )
+}
+
+fn unique(prefix: &str) -> String {
+    format!("{prefix} {}", Uuid::now_v7().simple())
+}
+
+fn with_figure(mut question: Value, svg: Option<&str>) -> Value {
+    question["figure_svg"] = json!(svg);
+    question
+}
+
+fn figure_params(count: usize) -> Value {
+    let mut body = params();
+    body["question_count"] = json!(count);
+    body["include_figures"] = json!(true);
+    body
+}
+
+async fn image_rows(ctx: &Ctx, key: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM images WHERE key = $1")
+        .bind(key)
+        .fetch_one(ctx.app.pool())
+        .await
+        .unwrap()
+}
+
+async fn housekeep(ctx: &Ctx) -> boemi_api::services::housekeeping::HousekeepingReport {
+    boemi_api::services::housekeeping::run(
+        ctx.app.pool(),
+        &ctx.app.state().images,
+        OffsetDateTime::now_utc(),
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn figures_need_the_admin_switch_and_the_teacher_choice() {
+    let ctx = Ctx::connected().await;
+    // Off by default (K10): not offered, and refused when asked for anyway.
+    assert_eq!(ctx.status().await["figures_available"], false);
+    let config = ctx.admin(Method::GET, "/admin/ai", None).await;
+    assert_eq!(config["figures_enabled"], false);
+    let res = ctx.start(figure_params(2)).await;
+    assert_eq!(
+        res.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{:?}",
+        res.json
+    );
+    assert_eq!(
+        res.field_message("include_figures"),
+        Some("Gambar soal belum diizinkan admin sekolah.")
+    );
+    assert_eq!(ctx.fake.hits(), 0, "tidak ada token terpakai");
+
+    // The super admin turns it on; the change is audited.
+    let before = ctx.audit_count("ai.config_changed").await;
+    ctx.connect(json!({ "daily_limit": 50, "figures_enabled": true }))
+        .await;
+    assert_eq!(ctx.status().await["figures_available"], true);
+    assert_eq!(ctx.audit_count("ai.config_changed").await, before + 1);
+    let payload: Value = sqlx::query_scalar(
+        "SELECT payload FROM audit_logs WHERE action = 'ai.config_changed'
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .fetch_one(ctx.app.pool())
+    .await
+    .unwrap();
+    assert_eq!(payload["figures_enabled"], true);
+    assert!(
+        payload["changed"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("figures_enabled")),
+        "{payload}"
+    );
+    // A save that does not mention the switch keeps it (older clients).
+    ctx.connect(json!({ "daily_limit": 50 })).await;
+    let config = ctx.admin(Method::GET, "/admin/ai", None).await;
+    assert_eq!(config["figures_enabled"], true);
+
+    // Without the teacher's choice the prompt and schema carry no figure.
+    let done = ctx
+        .run(vec![relevance("relevant"), three_questions()])
+        .await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    assert_eq!(done["params"]["include_figures"], false);
+    let sent = message_bodies(&ctx.fake);
+    let generate = sent.last().unwrap().to_string();
+    assert!(generate.contains("Tanpa gambar, dan tanpa soal yang membutuhkan gambar"));
+    assert!(!generate.contains("figure_svg"));
+    ctx.fake.forget_seen();
+
+    // With it, the same template carries the figure rule and the field.
+    let label = unique("pilihan guru");
+    let svg = figure(&label);
+    ctx.fake.push(relevance("relevant"));
+    ctx.fake.push(questions(vec![
+        with_figure(question(1, 4, 0), Some(&svg)),
+        with_figure(question(2, 4, 1), None),
+    ]));
+    let res = ctx.start(figure_params(2)).await;
+    assert_eq!(res.status, StatusCode::ACCEPTED, "{:?}", res.json);
+    let done = ctx.finished(res.str("id")).await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    assert_eq!(done["params"]["include_figures"], true);
+    let sent = message_bodies(&ctx.fake);
+    let generate = sent.last().unwrap().to_string();
+    assert!(generate.contains("figure_svg"));
+    assert!(generate.contains("hanya pada soal yang memang membutuhkannya"));
+    assert!(generate.contains("Pilihan jawaban selalu berupa teks, tanpa gambar."));
+    assert!(!generate.contains("Tanpa gambar, dan tanpa soal"));
+
+    // Switched off again: a request that asks for figures is refused.
+    ctx.connect(json!({ "daily_limit": 50, "figures_enabled": false }))
+        .await;
+    assert_eq!(ctx.status().await["figures_available"], false);
+    assert_eq!(
+        ctx.start(figure_params(2)).await.status,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+}
+
+#[tokio::test]
+async fn a_diagram_becomes_a_question_image_from_draft_to_student() {
+    let ctx = Ctx::connected().await;
+    ctx.connect(json!({ "daily_limit": 50, "figures_enabled": true }))
+        .await;
+    let good = figure(&unique("alas"));
+    let script = good.replace("<g ", "<script>alert(1)</script><g ");
+    // Passes the allowlist, draws nothing: white on white.
+    let blank = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="50" height="50" fill="white" stroke="none"/></svg>"#;
+    ctx.fake.push(relevance("relevant"));
+    ctx.fake.push(questions(vec![
+        with_figure(question(1, 4, 0), Some(&good)),
+        with_figure(question(2, 4, 1), None),
+        with_figure(question(3, 4, 2), Some(&script)),
+        with_figure(question(4, 4, 3), Some(blank)),
+    ]));
+    // K12: the two dropped questions are asked for again.
+    ctx.fake.push(questions(vec![
+        with_figure(question(5, 4, 0), None),
+        with_figure(question(6, 4, 0), Some("")),
+    ]));
+    let res = ctx.start(figure_params(4)).await;
+    assert_eq!(res.status, StatusCode::ACCEPTED, "{:?}", res.json);
+    let id = res.str("id").to_owned();
+    let done = ctx.finished(&id).await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    assert_eq!(done["produced_count"], 4);
+    assert_eq!(done["discarded_count"], 2);
+
+    // The draft carries a WebP key and signed URLs, never the SVG.
+    let text = done.to_string();
+    assert!(
+        !text.contains("<svg") && !text.contains("figure_svg"),
+        "{text}"
+    );
+    let drafts = done["drafts"].as_array().unwrap().clone();
+    let bodies: Vec<&str> = drafts.iter().map(|d| d["body"].as_str().unwrap()).collect();
+    assert_eq!(
+        bodies,
+        [
+            "Soal nomor 1",
+            "Soal nomor 2",
+            "Soal nomor 5",
+            "Soal nomor 6"
+        ]
+    );
+    let key = drafts[0]["image_key"].as_str().unwrap().to_owned();
+    assert!(
+        key.starts_with("questions/") && key.ends_with("/full.webp"),
+        "{key}"
+    );
+    for draft in &drafts[1..] {
+        assert!(draft.get("image_key").is_none(), "{draft}");
+        assert!(draft.get("image_url").is_none(), "{draft}");
+    }
+    let stored: Value = sqlx::query_scalar("SELECT drafts FROM ai_generations WHERE id = $1")
+        .bind(Uuid::parse_str(&id).unwrap())
+        .fetch_one(ctx.app.pool())
+        .await
+        .unwrap();
+    assert!(!stored.to_string().contains("svg"), "{stored}");
+    assert_eq!(stored[0]["image_key"], key);
+    let (kind, width, height, uploaded_by): (String, i32, i32, Uuid) =
+        sqlx::query_as("SELECT kind, width, height, uploaded_by FROM images WHERE key = $1")
+            .bind(&key)
+            .fetch_one(ctx.app.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        (kind.as_str(), width, height, uploaded_by),
+        ("question", 1200, 900, ctx.teacher.teacher_id)
+    );
+
+    // Signed like an uploaded picture: 15 minutes, 404 once expired or changed.
+    let url = drafts[0]["image_url"].as_str().unwrap().to_owned();
+    let thumb_url = drafts[0]["image_thumb_url"].as_str().unwrap();
+    assert!(
+        url.starts_with(&format!("/api/v1/images/{key}?exp=")),
+        "{url}"
+    );
+    let expires =
+        OffsetDateTime::parse(done["image_urls_expire_at"].as_str().unwrap(), &Rfc3339).unwrap();
+    let left = expires - OffsetDateTime::now_utc();
+    assert!(left > time::Duration::minutes(14) && left <= time::Duration::minutes(15));
+    let res = ctx.send(TestRequest::get(&url)).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.headers["content-type"], "image/webp");
+    assert_eq!(&res.bytes[..4], b"RIFF");
+    assert_eq!(&res.bytes[8..12], b"WEBP");
+    assert_eq!(
+        ctx.send(TestRequest::get(thumb_url)).await.status,
+        StatusCode::OK
+    );
+    let exp: i64 = url
+        .split("exp=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let expired = url.replace(&format!("exp={exp}"), &format!("exp={}", exp - 3_600));
+    assert_eq!(
+        ctx.send(TestRequest::get(&expired)).await.status,
+        StatusCode::NOT_FOUND
+    );
+
+    // Another teacher reads neither the drafts nor their picture URLs.
+    let other = teacher_with_assignment(&ctx.app, "guru-lain-gambar").await;
+    let res = ctx
+        .send(
+            TestRequest::get(&format!("{}/ai-generations/{id}", ctx.base())).session(&other.cookie),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    assert!(!String::from_utf8_lossy(&res.bytes).contains("questions/"));
+
+    // A key that is not in `images` refuses the whole batch.
+    let item = |draft: &Value| {
+        let mut item = json!({ "body": draft["body"], "options": draft["options"] });
+        if let Some(image_key) = draft.get("image_key") {
+            item["image_key"] = image_key.clone();
+        }
+        item
+    };
+    let mut forged = item(&drafts[1]);
+    forged["image_key"] = json!("questions/0000/full.webp");
+    let res = ctx
+        .teacher_post(
+            "/questions/batch",
+            Some(json!({ "generation_id": id, "questions": [forged] })),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        res.field_message("questions[0].image_key"),
+        Some("Gambar tidak ditemukan. Unggah ulang.")
+    );
+    assert_eq!(ctx.question_count().await, 0);
+
+    // The teacher accepts the drafts: the picture is saved with its question.
+    let res = ctx
+        .teacher_post(
+            "/questions/batch",
+            Some(json!({
+                "generation_id": id,
+                "questions": drafts.iter().map(item).collect::<Vec<_>>(),
+            })),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::CREATED, "{:?}", res.json);
+    let saved = res.json.unwrap()["questions"].as_array().unwrap().clone();
+    assert!(saved[0]["image_url"].as_str().unwrap().contains(&key));
+    assert_eq!(saved[1]["image_url"], Value::Null);
+
+    // Housekeeping keeps a picture a question uses (K16).
+    assert_eq!(housekeep(&ctx).await.ai_figures_deleted, 0);
+    assert_eq!(image_rows(&ctx, &key).await, 1);
+    assert_eq!(
+        ctx.send(TestRequest::get(&url)).await.status,
+        StatusCode::OK
+    );
+
+    // The student gets it through the exam's own signed URL.
+    let code: String = sqlx::query_scalar("SELECT code FROM rooms WHERE id = $1")
+        .bind(ctx.room)
+        .fetch_one(ctx.app.pool())
+        .await
+        .unwrap();
+    let res = ctx.teacher_post("/activate", None).await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.json);
+    UserBuilder::new(Role::Student)
+        .username("siswa.gambar")
+        .nisn("0099887766")
+        .class_id(ctx.teacher.class_id)
+        .insert(&ctx.app)
+        .await;
+    let student = ctx.app.login("siswa.gambar", DEFAULT_PASSWORD).await;
+    let res = ctx
+        .send(TestRequest::post(&format!("/api/v1/student/rooms/{code}/attempt")).session(&student))
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.json);
+    let exam = res.json.unwrap();
+    assert!(!exam.to_string().contains("is_correct"));
+    let pictured: Vec<&Value> = exam["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|q| q["image_url"].is_string())
+        .collect();
+    assert_eq!(pictured.len(), 1, "{exam}");
+    assert_eq!(pictured[0]["body"], "Soal nomor 1");
+    let student_url = pictured[0]["image_url"].as_str().unwrap();
+    assert!(student_url.contains(&key));
+    let res = ctx.send(TestRequest::get(student_url)).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.headers["content-type"], "image/webp");
+}
+
+/// One finished request of two questions, each with its own diagram.
+async fn two_figures(ctx: &Ctx, first: usize) -> Value {
+    let (a, b) = (figure(&unique("satu")), figure(&unique("dua")));
+    ctx.fake.push(relevance("relevant"));
+    ctx.fake.push(questions(vec![
+        with_figure(question(first, 4, 0), Some(&a)),
+        with_figure(question(first + 1, 4, 1), Some(&b)),
+    ]));
+    let res = ctx.start(figure_params(2)).await;
+    assert_eq!(res.status, StatusCode::ACCEPTED, "{:?}", res.json);
+    let done = ctx.finished(res.str("id")).await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    done
+}
+
+#[tokio::test]
+async fn unsaved_diagrams_are_deleted_by_housekeeping() {
+    let ctx = Ctx::connected().await;
+    ctx.connect(json!({ "daily_limit": 50, "figures_enabled": true }))
+        .await;
+    let keys = |done: &Value| -> Vec<String> {
+        done["drafts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["image_key"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // Drafts still waiting for review keep their pictures.
+    let first = two_figures(&ctx, 1).await;
+    let first_keys = keys(&first);
+    assert_eq!(first_keys.len(), 2);
+    let first_url = first["drafts"][0]["image_url"].as_str().unwrap().to_owned();
+    assert_eq!(housekeep(&ctx).await.ai_figures_deleted, 0);
+    assert_eq!(
+        ctx.send(TestRequest::get(&first_url)).await.status,
+        StatusCode::OK
+    );
+
+    // Discarded: both pictures go, rows and files.
+    let id = first["id"].as_str().unwrap();
+    let res = ctx
+        .teacher_post(&format!("/ai-generations/{id}/discard"), None)
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.json);
+    assert_eq!(housekeep(&ctx).await.ai_figures_deleted, 2);
+    for key in &first_keys {
+        assert_eq!(image_rows(&ctx, key).await, 0);
+    }
+    assert_eq!(
+        ctx.send(TestRequest::get(&first_url)).await.status,
+        StatusCode::NOT_FOUND
+    );
+    // Idempotent.
+    assert_eq!(housekeep(&ctx).await.ai_figures_deleted, 0);
+
+    // Saved with one picture removed by the teacher ("Hapus gambar"): the
+    // removed one goes, the one a question uses stays.
+    let second = two_figures(&ctx, 3).await;
+    let second_keys = keys(&second);
+    let drafts = second["drafts"].as_array().unwrap();
+    let res = ctx
+        .teacher_post(
+            "/questions/batch",
+            Some(json!({
+                "generation_id": second["id"],
+                "questions": [
+                    { "body": drafts[0]["body"], "options": drafts[0]["options"],
+                      "image_key": drafts[0]["image_key"] },
+                    { "body": drafts[1]["body"], "options": drafts[1]["options"] },
+                ],
+            })),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::CREATED, "{:?}", res.json);
+    assert_eq!(housekeep(&ctx).await.ai_figures_deleted, 1);
+    assert_eq!(image_rows(&ctx, &second_keys[0]).await, 1);
+    assert_eq!(image_rows(&ctx, &second_keys[1]).await, 0);
+    let kept_url = second["drafts"][0]["image_url"].as_str().unwrap();
+    assert_eq!(
+        ctx.send(TestRequest::get(kept_url)).await.status,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn a_request_with_figures_gets_a_larger_output_cap() {
+    let ctx = Ctx::connected().await;
+    ctx.connect(json!({ "daily_limit": 50, "figures_enabled": true }))
+        .await;
+    ctx.fake.push(relevance("relevant"));
+    ctx.fake.push(questions(vec![
+        with_figure(question(1, 4, 0), None),
+        with_figure(question(2, 4, 1), None),
+    ]));
+    let res = ctx.start(figure_params(2)).await;
+    let done = ctx.finished(res.str("id")).await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    // Nobody is forced to draw: questions without a figure are kept as they are.
+    assert_eq!(done["produced_count"], 2);
+    assert!(done.get("image_urls_expire_at").is_none());
+    let sent = message_bodies(&ctx.fake);
+    assert_eq!(
+        sent.last().unwrap()["max_tokens"],
+        generate_max_tokens(2, 4) + 2 * 2_500
+    );
 }

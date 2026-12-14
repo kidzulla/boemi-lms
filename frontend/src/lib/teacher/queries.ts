@@ -46,6 +46,13 @@ export const questionsQueryOptions = (roomId: string) =>
       unwrap(await api.GET("/teacher/rooms/{id}/questions", { params: { path: { id: roomId } } })),
   });
 
+/** Kop sekolah untuk ekspor soal (S21, FR-109). */
+export const letterheadQueryOptions = queryOptions({
+  queryKey: ["teacher", "school-letterhead"] as const,
+  queryFn: async () => unwrap(await api.GET("/teacher/school-letterhead")),
+  staleTime: 60_000,
+});
+
 /** URL gambar bertanda tangan berlaku 15 menit: jangan di-cache lebih lama. */
 export const previewQueryOptions = (roomId: string) =>
   queryOptions({

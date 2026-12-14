@@ -8,7 +8,7 @@
 # port 80/443 bebas, browser Playwright terpasang di frontend/.
 # Dua fase karena datanya berbeda:
 #   A. instalasi kosong + SETUP_TOKEN=test-setup-token → login.spec, admin-s2.spec
-#   B. instalasi baru + seed demo → cek SSE lewat Caddy (S13), spec S3–S8, S11–S13
+#   B. instalasi baru + seed demo → cek SSE lewat Caddy (S13), spec S3–S8, S11–S13, S21
 # E2E_ONLY=A atau E2E_ONLY=B menjalankan satu fase saja (debug).
 set -euo pipefail
 
@@ -89,6 +89,8 @@ done
 playwright admin-s16.spec.ts
 # S19: guru membuat soal dengan AI (provider tiruan yang sama).
 playwright guru-s19.spec.ts
+# S20: gambar pada draf soal AI (provider tiruan menggambar soal ganjil).
+playwright guru-s20.spec.ts
 fi
 
 if [ "$ONLY" != A ]; then
@@ -97,7 +99,7 @@ fresh_install
 compose exec -T -e APP_ENV=staging app boemi-seed --profile demo
 sse_through_caddy
 playwright guru-s3.spec.ts guru-s4.spec.ts guru-s8.spec.ts siswa-s5.spec.ts siswa-s6.spec.ts siswa-s7.spec.ts \
-  pengawas-s11.spec.ts guru-pengawas-s12.spec.ts pengawas-s13.spec.ts
+  pengawas-s11.spec.ts guru-pengawas-s12.spec.ts pengawas-s13.spec.ts guru-s21.spec.ts
 fi
 
 info "E2E selesai"

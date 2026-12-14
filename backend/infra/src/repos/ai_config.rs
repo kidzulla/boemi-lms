@@ -18,6 +18,8 @@ pub struct AiConfigRow {
     pub max_questions_per_request: i16,
     pub monthly_token_limit: Option<i64>,
     pub enabled: bool,
+    /// K10: the super admin allows diagrams on AI drafts (S20).
+    pub figures_enabled: bool,
     pub consented_at: OffsetDateTime,
     pub consented_by: Uuid,
     /// Name of the super admin who consented, for the consent line (FR-82).
@@ -38,7 +40,7 @@ pub async fn find(exec: impl PgExecutor<'_>) -> Result<Option<AiConfigRow>, sqlx
         r#"SELECT c.provider, c.base_url, c.model, c.api_key_ciphertext, c.api_key_hint,
                   c.key_version,
                   c.daily_limit, c.max_questions_per_request, c.monthly_token_limit,
-                  c.enabled, c.consented_at,
+                  c.enabled, c.figures_enabled, c.consented_at,
                   c.consented_by, u.full_name AS "consented_by_name?",
                   c.verified_fingerprint, c.verified_at, c.last_error_code,
                   c.last_error_at, c.verified_mode, c.updated_at
@@ -160,6 +162,21 @@ pub async fn set_enabled(
     .execute(exec)
     .await?;
     Ok(result.rows_affected() > 0)
+}
+
+/// K10: allows or forbids diagrams on AI drafts. Kept apart from [`upsert`]
+/// so a save that does not mention the switch leaves it as it is.
+pub async fn set_figures_enabled(
+    exec: impl PgExecutor<'_>,
+    figures_enabled: bool,
+) -> Result<(), sqlx::Error> {
+    sqlx::query!(
+        "UPDATE ai_config SET figures_enabled = $1 WHERE id = 1",
+        figures_enabled,
+    )
+    .execute(exec)
+    .await?;
+    Ok(())
 }
 
 /// A successful test of the stored connection: refreshes `verified_at`, which

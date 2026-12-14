@@ -171,6 +171,7 @@ async fn teacher_never_sees_provider_model_or_key() {
             "active_generation_id",
             "available",
             "daily_limit",
+            "figures_available",
             "max_questions_per_request",
             "quota_resets_at",
             "remaining_today",

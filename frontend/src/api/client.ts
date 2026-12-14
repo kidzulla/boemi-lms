@@ -65,6 +65,8 @@ export type TeacherQuestion = components["schemas"]["TeacherQuestion"];
 /** Opsi jawaban beserta kunci (diturunkan dari TeacherQuestion agar tidak bentrok nama skema). */
 export type QuestionOptionItem = TeacherQuestion["options"][number];
 export type QuestionListResponse = components["schemas"]["QuestionListResponse"];
+/** Kop sekolah untuk naskah soal hasil ekspor (S21). */
+export type SchoolLetterhead = components["schemas"]["SchoolLetterheadResponse"];
 export type QuestionInputBody = components["schemas"]["QuestionInputBody"];
 export type OptionInputBody = components["schemas"]["OptionInputBody"];
 export type ReorderQuestionsRequest = components["schemas"]["ReorderQuestionsRequest"];
@@ -142,7 +144,8 @@ export type AiGenerationStatus = components["schemas"]["GenerationStatus"];
 export type AiGenerationErrorCode = components["schemas"]["GenerationErrorCode"];
 export type AiRelevance = components["schemas"]["Relevance"];
 export type AiDifficulty = components["schemas"]["Difficulty"];
-export type AiDraft = components["schemas"]["Draft"];
+/** Draf di layar tinjauan: dengan URL bertanda tangan untuk gambarnya (S20). */
+export type AiDraft = components["schemas"]["GenerationDraft"];
 export type AiBatchQuestionsRequest = components["schemas"]["BatchQuestionsRequest"];
 
 /** Klien API bertipe dari contracts/openapi.yaml (dibangkitkan `pnpm openapi`). */

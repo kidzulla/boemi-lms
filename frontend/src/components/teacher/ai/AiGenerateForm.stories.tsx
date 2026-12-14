@@ -47,6 +47,12 @@ export const GalatValidasi: Story = {
     },
   },
 };
+/** S20: sekolah mengizinkan gambar soal; pilihannya tampil dan belum dicentang. */
+export const GambarDiizinkan: Story = { args: { figuresAvailable: true } };
+/** S20: guru mencentang "Sertakan gambar bila perlu". */
+export const GambarDicentang: Story = {
+  args: { figuresAvailable: true, initial: { ...formValues, includeFigures: true } },
+};
 /** Frame 2D: sisa kapasitas 5 soal. */
 export const RoomHampirPenuh: Story = {
   args: { capacity: 5, initial: { ...formValues, questionCount: 5 } },

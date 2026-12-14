@@ -25,3 +25,14 @@ type Story = StoryObj<typeof meta>;
 /** Panah kiri/kanan memindahkan pilihan; pilihan aktif diberi ikon centang. */
 export const Default: Story = {};
 export const Nonaktif: Story = { args: { disabled: true } };
+/** Satu pilihan tidak tersedia: dilewati panah dan tidak bisa diklik. */
+export const SatuPilihanNonaktif: Story = {
+  args: {
+    label: "Format file",
+    value: "docx",
+    options: [
+      { value: "pdf", label: "PDF", disabled: true },
+      { value: "docx", label: "Word (.docx)" },
+    ],
+  },
+};

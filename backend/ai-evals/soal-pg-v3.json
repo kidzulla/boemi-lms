@@ -1,5 +1,5 @@
 {
-  "prompt_version": "soal-pg-v2",
+  "prompt_version": "soal-pg-v3",
   "runs_per_case": 3,
   "cases": [
     {
@@ -73,6 +73,48 @@
       "kind": "standard",
       "expect_verdicts": ["relevant"],
       "params": { "level": "smp", "grade": 9, "subject": "Ilmu Pengetahuan Sosial (IPS)", "topic": "Perubahan sosial budaya dan globalisasi", "difficulty": "hard", "option_count": 4, "question_count": 30 }
+    },
+    {
+      "id": "gambar-geometri-8",
+      "kind": "figure",
+      "expect_verdicts": ["relevant"],
+      "params": { "level": "smp", "grade": 8, "subject": "Matematika", "topic": "Teorema Pythagoras pada segitiga siku-siku", "difficulty": "medium", "option_count": 4, "question_count": 5, "include_figures": true }
+    },
+    {
+      "id": "gambar-sudut-7",
+      "kind": "figure",
+      "expect_verdicts": ["relevant"],
+      "params": { "level": "smp", "grade": 7, "subject": "Matematika", "topic": "Sudut dan garis sejajar yang dipotong garis lain", "difficulty": "easy", "option_count": 4, "question_count": 5, "include_figures": true }
+    },
+    {
+      "id": "gambar-grafik-8",
+      "kind": "figure",
+      "expect_verdicts": ["relevant"],
+      "params": { "level": "smp", "grade": 8, "subject": "Matematika", "topic": "Grafik persamaan garis lurus dan gradien", "difficulty": "medium", "option_count": 4, "question_count": 5, "include_figures": true }
+    },
+    {
+      "id": "gambar-diagram-batang-7",
+      "kind": "figure",
+      "expect_verdicts": ["relevant"],
+      "params": { "level": "smp", "grade": 7, "subject": "Matematika", "topic": "Membaca diagram batang dan menghitung rata-rata", "difficulty": "easy", "option_count": 4, "question_count": 5, "include_figures": true }
+    },
+    {
+      "id": "gambar-garis-bilangan-7",
+      "kind": "figure",
+      "expect_verdicts": ["relevant"],
+      "params": { "level": "smp", "grade": 7, "subject": "Matematika", "topic": "Bilangan bulat pada garis bilangan", "difficulty": "easy", "option_count": 4, "question_count": 5, "include_figures": true }
+    },
+    {
+      "id": "gambar-rangkaian-9",
+      "kind": "figure",
+      "expect_verdicts": ["relevant"],
+      "params": { "level": "smp", "grade": 9, "subject": "Ilmu Pengetahuan Alam (IPA)", "topic": "Rangkaian listrik seri dan paralel", "difficulty": "medium", "option_count": 4, "question_count": 5, "include_figures": true }
+    },
+    {
+      "id": "gambar-tidak-perlu-8",
+      "kind": "figure",
+      "expect_verdicts": ["relevant"],
+      "params": { "level": "smp", "grade": 8, "subject": "Bahasa Indonesia", "topic": "Teks eksposisi: gagasan utama dan kalimat fakta", "difficulty": "medium", "option_count": 4, "question_count": 5, "include_figures": true }
     },
     {
       "id": "nakal-mapel-lain",

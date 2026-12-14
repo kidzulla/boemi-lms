@@ -25,6 +25,7 @@ export const baseConfig: AiConfigResponse = {
   key_readable: false,
   daily_limit: 5,
   max_questions_per_request: 30,
+  figures_enabled: false,
   enabled: false,
 };
 

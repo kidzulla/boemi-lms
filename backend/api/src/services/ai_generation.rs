@@ -15,7 +15,7 @@
 //! - what leaves the server is the filled template only, and nothing a
 //!   provider says about an error is stored, logged, or returned.
 
-use std::{sync::Arc, time::Duration};
+use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use boemi_domain::{
     ErrorCode,
@@ -29,10 +29,13 @@ use boemi_domain::{
     },
     rooms::ensure_questions_editable,
 };
-use boemi_infra::repos::{
-    ai_config,
-    ai_generations::{self, EndedRow, GenerationRow, NewGeneration, UsageDelta},
-    ai_usage, audit, rooms,
+use boemi_infra::{
+    ImageStore, SIGNED_URL_TTL_SECS,
+    repos::{
+        ai_config, ai_generation_images,
+        ai_generations::{self, EndedRow, GenerationRow, NewGeneration, UsageDelta},
+        ai_usage, audit, images, rooms,
+    },
 };
 use serde_json::json;
 use sqlx::{PgConnection, PgPool};
@@ -42,22 +45,25 @@ use uuid::Uuid;
 use super::{
     admin::now,
     ai::{parse_provider, status_of, stored_key, today},
+    media,
     rooms::missing_or_forbidden,
 };
 use crate::{
     ai::{
         generate::{
-            CallFailure, CallSettings, ModeMemory, UsageMeter, check_relevance, generate_questions,
+            CallFailure, CallSettings, FigureRenderer, ModeMemory, UsageMeter, check_relevance,
+            generate_questions,
         },
         pricing::effective_price,
         provider::{OutputMode, Usage},
     },
     error::ApiError,
-    routes::teacher::ai_generations::GenerationResponse,
+    routes::teacher::ai_generations::{GenerationDraft, GenerationResponse},
     state::AppState,
 };
 
 const AUDIT_ENTITY: &str = "ai_generation";
+const KIND_QUESTION_IMAGE: &str = media::KIND_QUESTION;
 const AUDIT_FINISHED: &str = "ai.generation_finished";
 const NOT_FOUND_MESSAGE: &str = "Permintaan buat soal tidak ditemukan";
 /// How often the final write of a run is tried before the fallback.
@@ -107,7 +113,11 @@ fn count(value: i32) -> u32 {
     u32::try_from(value).unwrap_or(0)
 }
 
-fn to_response(row: GenerationRow, at: OffsetDateTime) -> Result<GenerationResponse, ApiError> {
+fn to_response(
+    state: &AppState,
+    row: GenerationRow,
+    at: OffsetDateTime,
+) -> Result<GenerationResponse, ApiError> {
     let status = GenerationStatus::parse(&row.status).ok_or_else(|| internal("status"))?;
     let params: GenerateParams =
         serde_json::from_value(row.params).map_err(|_| internal("params"))?;
@@ -127,6 +137,26 @@ fn to_response(row: GenerationRow, at: OffsetDateTime) -> Result<GenerationRespo
         Some(value) => serde_json::from_value(value).map_err(|_| internal("drafts"))?,
         None => Vec::new(),
     };
+    // A diagram reaches the browser only as a signed WebP URL, like an
+    // uploaded question image (`docs/TRD.md` 7); this DTO is owner-only.
+    let image_urls_expire_at = drafts
+        .iter()
+        .any(|draft| draft.image_key.is_some())
+        .then(|| at + time::Duration::seconds(SIGNED_URL_TTL_SECS));
+    let drafts = drafts
+        .into_iter()
+        .map(|draft| {
+            let (image_url, image_thumb_url) =
+                media::signed_pair(state, draft.image_key.as_deref(), at);
+            GenerationDraft {
+                body: draft.body,
+                options: draft.options,
+                image_key: draft.image_key,
+                image_url,
+                image_thumb_url,
+            }
+        })
+        .collect();
     let error_code = match row.error_code.as_deref() {
         Some(code) => Some(GenerationErrorCode::parse(code).ok_or_else(|| internal("error_code"))?),
         None => None,
@@ -138,6 +168,7 @@ fn to_response(row: GenerationRow, at: OffsetDateTime) -> Result<GenerationRespo
         relevance,
         error_code,
         drafts,
+        image_urls_expire_at,
         requested_count: count(row.requested_count),
         produced_count: count(row.produced_count),
         discarded_count: count(row.discarded_count),
@@ -180,6 +211,17 @@ async fn audit_finished(conn: &mut PgConnection, id: Uuid) -> Result<(), sqlx::E
         .as_ref()
         .and_then(|relevance| relevance.get("verdict"))
         .cloned();
+    // Drafts that carry a diagram (S20); 0 once the drafts are emptied.
+    let figure_count = row
+        .drafts
+        .as_ref()
+        .and_then(|drafts| drafts.as_array())
+        .map_or(0, |drafts| {
+            drafts
+                .iter()
+                .filter(|draft| draft.get("image_key").is_some_and(|key| !key.is_null()))
+                .count()
+        });
     audit::insert(
         &mut *conn,
         &audit::AuditEntry {
@@ -199,6 +241,7 @@ async fn audit_finished(conn: &mut PgConnection, id: Uuid) -> Result<(), sqlx::E
                 "requested_count": row.requested_count,
                 "produced_count": row.produced_count,
                 "discarded_count": row.discarded_count,
+                "figure_count": figure_count,
                 "input_tokens": row.input_tokens,
                 "output_tokens": row.output_tokens,
             }),
@@ -285,6 +328,109 @@ pub async fn housekeep(pool: &PgPool, at: OffsetDateTime) -> Result<(u64, u64), 
     Ok((expired, cleared))
 }
 
+/// Hourly housekeeping (S20, K16): the diagrams of requests that are over
+/// and have no drafts left (saved, discarded, expired, failed, cancelled)
+/// are deleted with their files, unless a question, an option, or another
+/// request still uses the same picture. Returns how many were deleted.
+///
+/// Runs under the lock that storing a diagram takes, so a picture a running
+/// request has just made is never deleted from under it. The files go
+/// before the commit for the same reason.
+pub async fn delete_unused_figures(
+    pool: &PgPool,
+    store: &impl ImageStore,
+) -> Result<u64, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    ai_generation_images::lock(&mut *tx).await?;
+    let released = ai_generation_images::release_finished(&mut *tx).await?;
+    if released.is_empty() {
+        return Ok(0);
+    }
+    let deleted = ai_generation_images::delete_unreferenced(&mut *tx, &released).await?;
+    for image in &deleted {
+        for key in [&image.key, &image.thumb_key] {
+            // A file left behind is harmless: nothing refers to it any more.
+            if let Err(error) = store.delete(key).await {
+                tracing::warn!(%error, "berkas gambar draf AI tidak terhapus");
+            }
+        }
+    }
+    tx.commit().await?;
+    Ok(deleted.len() as u64)
+}
+
+/// Where the diagrams of one request become question images (S20, ADR-26,
+/// `docs/TRD.md` 6.16 stages 4 and 5).
+struct StoredFigures<'a> {
+    state: &'a AppState,
+    generation_id: Uuid,
+    teacher_id: Uuid,
+}
+
+impl StoredFigures<'_> {
+    /// Rasterizes the checked SVG, compresses it like an upload, and records
+    /// the picture for this request. The SVG itself is dropped here.
+    /// `Ok(None)`: the diagram could not be drawn, which is the model's
+    /// doing, not a server fault.
+    async fn store(&self, svg: &str) -> Result<Option<String>, ApiError> {
+        let out = match self
+            .state
+            .image_processor
+            .process_figure(svg.to_owned())
+            .await
+        {
+            Ok(out) => out,
+            Err(error) => {
+                // The error text is one of our own fixed messages; nothing of
+                // the diagram is logged.
+                tracing::info!(generation_id = %self.generation_id, %error, "diagram draf AI tidak bisa dirender");
+                return Ok(None);
+            }
+        };
+        let key = media::full_key(&out.sha256);
+        let thumb = media::thumb_key(&key);
+        let mut tx = self.state.pool.begin().await?;
+        // Before the files are written, so the cleanup cannot delete them
+        // between the write and the rows below.
+        ai_generation_images::lock(&mut *tx).await?;
+        self.state.images.put(&key, &out.full_webp).await?;
+        self.state.images.put(&thumb, &out.thumb_webp).await?;
+        images::insert(
+            &mut *tx,
+            &images::NewImage {
+                key: &key,
+                kind: KIND_QUESTION_IMAGE,
+                thumb_key: &thumb,
+                width: i32::try_from(out.width).unwrap_or(i32::MAX),
+                height: i32::try_from(out.height).unwrap_or(i32::MAX),
+                bytes: i32::try_from(out.full_webp.len()).unwrap_or(i32::MAX),
+                uploaded_by: self.teacher_id,
+            },
+        )
+        .await?;
+        ai_generation_images::track(&mut *tx, self.generation_id, &key).await?;
+        tx.commit().await?;
+        Ok(Some(key))
+    }
+}
+
+impl FigureRenderer for StoredFigures<'_> {
+    fn render<'a>(
+        &'a self,
+        svg: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>> {
+        Box::pin(async move {
+            match self.store(svg).await {
+                Ok(key) => key,
+                Err(error) => {
+                    tracing::error!(generation_id = %self.generation_id, code = ?error.code, "gambar draf AI tidak tersimpan");
+                    None
+                }
+            }
+        })
+    }
+}
+
 /// The row, only for the teacher who owns the room it belongs to.
 async fn load_owned(
     state: &AppState,
@@ -319,12 +465,12 @@ pub async fn create(
         - i64::from(room.question_count);
     // The limit is read again under the lock below; this first read only
     // lets a bad request fail before anything is locked.
-    let question_limit = ai_config::find(&state.pool)
+    let (question_limit, figures_enabled) = ai_config::find(&state.pool)
         .await?
-        .map_or(generation::QUESTION_LIMIT_DEFAULT, |config| {
-            config.max_questions_per_request
+        .map_or((generation::QUESTION_LIMIT_DEFAULT, false), |config| {
+            (config.max_questions_per_request, config.figures_enabled)
         });
-    let params = generation::validate_params(params, capacity, question_limit)?;
+    let params = generation::validate_params(params, capacity, question_limit, figures_enabled)?;
     // Requests that fail, are blocked, or are cancelled cost tokens without
     // using the daily quota; this keeps a loop of them slow.
     if state.ai.generate_limiter.check_key(&teacher_id).is_err() {
@@ -348,8 +494,14 @@ pub async fn create(
     let Some(config) = config else {
         return Err(ApiError::new(ErrorCode::AiDisabled));
     };
-    // Lowered by the super admin between the first read and the lock.
-    let params = generation::validate_params(params, capacity, config.max_questions_per_request)?;
+    // Lowered or switched off by the super admin between the first read and
+    // the lock.
+    let params = generation::validate_params(
+        params,
+        capacity,
+        config.max_questions_per_request,
+        config.figures_enabled,
+    )?;
     let month_tokens = ai_usage::tokens_between(&mut *tx, ai::month_start(day), day).await?;
     if ai::monthly_level(month_tokens, config.monthly_token_limit) == MonthlyLevel::Reached {
         return Err(ApiError::ai_limit_reached(
@@ -402,7 +554,7 @@ pub async fn create(
     let row = ai_generations::find(&state.pool, id)
         .await?
         .ok_or_else(|| internal("row"))?;
-    to_response(row, at)
+    to_response(state, row, at)
 }
 
 /// `GET /teacher/rooms/{id}/ai-generations/{gid}`.
@@ -426,7 +578,7 @@ pub async fn get(
     if ended > 0 {
         row = load_owned(state, teacher_id, room_id, generation_id).await?;
     }
-    to_response(row, at)
+    to_response(state, row, at)
 }
 
 /// `POST …/confirm`: "Tetap buat soal" after a partial verdict. Idempotent:
@@ -610,11 +762,17 @@ async fn run(
     };
     let stored_mode = config.verified_mode.as_deref().and_then(OutputMode::parse);
     let memory = ModeMemory::new(stored_mode);
+    let figures = StoredFigures {
+        state,
+        generation_id: id,
+        teacher_id: row.teacher_id,
+    };
     let settings = CallSettings {
         model: &config.model,
         call_timeout: state.ai.generate_timeout(),
         pace: state.ai.retry_pace(),
         mode: &memory,
+        figures: &figures,
     };
     // A shape found by this request (the model changed what it accepts) is
     // stored for the next one. Conditional on the fingerprint, like

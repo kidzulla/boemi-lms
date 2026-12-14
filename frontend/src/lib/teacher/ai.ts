@@ -19,6 +19,12 @@ export const AI_TOPIC_PLACEHOLDER =
   "Contoh: Bab 3 Sistem Persamaan Linear Dua Variabel, metode substitusi dan eliminasi";
 export const AI_DATA_NOTE =
   "Hanya kelas, mapel, topik, dan pengaturan soal yang dikirim ke penyedia AI.";
+/** Gambar soal (S20, ADR-26): pilihan di form dan kartu draf bergambar. */
+export const AI_FIGURES_LABEL = "Sertakan gambar bila perlu";
+export const AI_FIGURES_NOTE =
+  "Gambar hanya dibuat untuk soal yang memang membutuhkannya, dan hanya pada soal, bukan pada pilihan jawaban.";
+export const AI_FIGURE_WARNING = "Periksa gambarnya: ukuran, sudut, dan label bisa keliru.";
+export const AI_FIGURE_REMOVE = "Hapus gambar";
 
 export const AI_WAITING_TEXT =
   "Sedang membuat soal… Ini bisa memakan waktu beberapa menit, lebih lama untuk soal yang banyak.";
@@ -112,6 +118,8 @@ export interface AiFormValues {
   difficulty: AiDifficulty;
   optionCount: number;
   questionCount: number | null;
+  /** "Sertakan gambar bila perlu" (S20); hanya dikirim bila sekolah mengizinkannya. */
+  includeFigures: boolean;
 }
 
 /**
@@ -139,6 +147,7 @@ export function initialFormValues(
       10,
       maxQuestionCount(status.room_capacity_left, status.max_questions_per_request),
     ),
+    includeFigures: false,
   };
 }
 
@@ -209,6 +218,7 @@ export function toGenerateParams(values: AiFormValues): AiGenerateParams {
     difficulty: values.difficulty,
     option_count: values.optionCount,
     question_count: values.questionCount ?? 0,
+    include_figures: values.includeFigures,
   };
 }
 
@@ -221,6 +231,7 @@ export function formValuesFromParams(params: AiGenerateParams): AiFormValues {
     difficulty: params.difficulty,
     optionCount: params.option_count,
     questionCount: params.question_count,
+    includeFigures: params.include_figures ?? false,
   };
 }
 
@@ -325,6 +336,16 @@ export interface ReviewItem {
   key: number;
   draft: AiDraft;
   decision: DraftDecision;
+}
+
+/** "Gambar draf 3": teks alternatif gambar di kartu draf. */
+export function figureAlt(number: number): string {
+  return `Gambar draf ${number}`;
+}
+
+/** Draf tanpa gambarnya ("Hapus gambar"): soalnya tetap, kuncinya tidak ikut disimpan. */
+export function withoutImage(draft: AiDraft): AiDraft {
+  return { body: draft.body, options: draft.options };
 }
 
 export function toReviewItems(drafts: readonly AiDraft[]): ReviewItem[] {

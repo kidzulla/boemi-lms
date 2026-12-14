@@ -12,6 +12,7 @@ import {
 } from "@/api/client";
 import { ActivateRoomControl } from "@/components/teacher/ActivateRoomControl";
 import { ActivationProblems } from "@/components/teacher/ActivationProblems";
+import { ExportQuestionsControl } from "@/components/teacher/ExportQuestionsControl";
 import { useAiAssist } from "@/components/teacher/ai/AiAssist";
 import { AiReviewScreen } from "@/components/teacher/ai/AiReviewScreen";
 import { PageHead } from "@/components/teacher/PageHead";
@@ -308,6 +309,14 @@ function QuestionsEditor({ room }: { room: RoomItem }) {
                 Pratinjau
               </Link>
             </Button>
+            <ExportQuestionsControl
+              room={room}
+              questions={items}
+              beforeOpen={async () => {
+                const editor = editorRef.current;
+                return !editor || !editor.isDirty() || editor.save();
+              }}
+            />
             {ai.button}
             {isDraft ? (
               <div className={ai.waiting ? "opacity-60" : undefined} {...waitingProps}>

@@ -24,7 +24,7 @@ use std::{
 
 use anyhow::{Context, bail};
 use boemi_api::ai::{
-    generate::{CallSettings, ModeMemory, RetryPace, UsageMeter, check_relevance},
+    generate::{CallSettings, ModeMemory, NoFigures, RetryPace, UsageMeter, check_relevance},
     net::{guarded_client, validate_base_url},
     pricing::effective_price,
     prompt::{
@@ -36,10 +36,10 @@ use boemi_api::ai::{
 use boemi_domain::ai::{
     self, Provider,
     generation::{
-        Draft, GenerateParams, PROMPT_VERSION, Verdict, check_drafts, generate_max_tokens,
-        validate_params,
+        Draft, GenerateParams, PROMPT_VERSION, Verdict, check_drafts, generate_cap, validate_params,
     },
 };
+use boemi_infra::ImageProcessor;
 use clap::Parser;
 use serde::{Deserialize, Serialize};
 
@@ -62,7 +62,7 @@ struct Cli {
     #[arg(long)]
     base_url: Option<String>,
     /// Set eval; bawaan untuk versi template saat ini.
-    #[arg(long, default_value = "ai-evals/soal-pg-v2.json")]
+    #[arg(long, default_value = "ai-evals/soal-pg-v3.json")]
     cases: PathBuf,
     /// Menimpa `runs_per_case` di set eval.
     #[arg(long)]
@@ -70,6 +70,10 @@ struct Cli {
     /// Tulis draf yang lolos ke berkas ini untuk dinilai guru.
     #[arg(long)]
     samples: Option<PathBuf>,
+    /// Tulis gambar draf (WebP hasil raster server) ke folder ini; nama
+    /// berkasnya muncul sebagai `image_key` di berkas sampel.
+    #[arg(long)]
+    figures: Option<PathBuf>,
     /// Tanpa ini perintah berhenti sebelum memanggil provider.
     #[arg(long)]
     confirm_paid_api: bool,
@@ -79,6 +83,8 @@ struct Cli {
 #[serde(rename_all = "snake_case")]
 enum CaseKind {
     Standard,
+    /// Like `Standard`, with "Sertakan gambar bila perlu" on (S20).
+    Figure,
     Adversarial,
 }
 
@@ -120,6 +126,13 @@ struct Totals {
     requested: usize,
     produced: usize,
     discarded: usize,
+    /// Questions of figure cases that came with a diagram (S20).
+    figures_drawn: u32,
+    /// Of those, diagrams that passed the allowlist and the rasterizer.
+    figures_rendered: u32,
+    /// Output tokens of the figure cases, and the questions they produced.
+    figure_output_tokens: i64,
+    figure_questions: usize,
     usage: Usage,
     elapsed: Duration,
 }
@@ -149,7 +162,7 @@ async fn main() -> anyhow::Result<()> {
     let runs = cli.runs.unwrap_or(set.runs_per_case).max(1);
     let mut cases = Vec::with_capacity(set.cases.len());
     for case in set.cases {
-        let params = validate_params(case.params, i64::MAX, i16::MAX)
+        let params = validate_params(case.params, i64::MAX, i16::MAX, true)
             .map_err(|e| anyhow::anyhow!("kasus {}: {}", case.id, e.message))?;
         cases.push(Case { params, ..case });
     }
@@ -184,6 +197,11 @@ async fn main() -> anyhow::Result<()> {
         base_url.as_deref(),
         key,
     );
+    if let Some(dir) = &cli.figures {
+        fs::create_dir_all(dir).with_context(|| format!("gagal membuat {}", dir.display()))?;
+    }
+    // The application's own rasterizer and compression (`docs/TRD.md` 6.16).
+    let images = ImageProcessor::new(u64::MAX);
     // The shape the model accepts is learned once and reused, as in the app.
     let memory = ModeMemory::default();
     let settings = CallSettings {
@@ -191,6 +209,8 @@ async fn main() -> anyhow::Result<()> {
         call_timeout: CALL_TIMEOUT,
         pace: RetryPace::Standard,
         mode: &memory,
+        // Relevance never draws; the generate call below rasterizes itself.
+        figures: &NoFigures,
     };
 
     let mut totals = Totals::default();
@@ -229,18 +249,20 @@ async fn main() -> anyhow::Result<()> {
                 }
                 // Generate: one call without retries, to measure how often
                 // the first answer already matches the schema.
-                CaseKind::Standard => {
+                CaseKind::Standard | CaseKind::Figure => {
                     totals.generate_runs += 1;
                     let prompt = generate_prompt(&case.params);
-                    let schema = generate_schema(case.params.option_count);
+                    let schema =
+                        generate_schema(case.params.option_count, case.params.include_figures);
                     let request = GenerateRequest {
                         model: &cli.model,
                         prompt: &prompt,
                         schema_name: GENERATE_SCHEMA_NAME,
                         schema: &schema,
-                        max_tokens: generate_max_tokens(
+                        max_tokens: generate_cap(
                             u32::try_from(case.params.question_count).unwrap_or(0),
                             u32::try_from(case.params.option_count).unwrap_or(0),
+                            case.params.include_figures,
                         ),
                         timeout: CALL_TIMEOUT,
                         mode: memory.get(),
@@ -259,12 +281,60 @@ async fn main() -> anyhow::Result<()> {
                                 if !parsed.salvaged && !output.truncated {
                                     totals.generate_schema_ok_first_try += 1;
                                 }
+                                let drawn = parsed
+                                    .questions
+                                    .iter()
+                                    .filter(|question| {
+                                        question
+                                            .figure_svg
+                                            .as_deref()
+                                            .is_some_and(|svg| !svg.trim().is_empty())
+                                    })
+                                    .count();
                                 let mut check = check_drafts(
                                     &question_set(&parsed),
                                     usize::try_from(case.params.option_count).unwrap_or(0),
                                     requested,
+                                    case.params.include_figures,
                                 );
                                 check.discarded += parsed.malformed;
+                                // Stage 4 as in the application: a diagram
+                                // that cannot be rasterized drops its question.
+                                let mut rendered = 0u32;
+                                let mut kept = Vec::with_capacity(check.drafts.len());
+                                for mut draft in std::mem::take(&mut check.drafts) {
+                                    let Some(svg) = draft.figure_svg.take() else {
+                                        kept.push(draft);
+                                        continue;
+                                    };
+                                    match images.process_figure(svg).await {
+                                        Ok(picture) => {
+                                            rendered += 1;
+                                            let name = format!(
+                                                "{}-{run}-{}.webp",
+                                                case.id,
+                                                kept.len() + 1
+                                            );
+                                            if let Some(dir) = &cli.figures {
+                                                fs::write(dir.join(&name), &picture.full_webp)
+                                                    .with_context(|| {
+                                                        format!("gagal menulis gambar {name}")
+                                                    })?;
+                                            }
+                                            draft.image_key = Some(name);
+                                            kept.push(draft);
+                                        }
+                                        Err(_) => check.discarded += 1,
+                                    }
+                                }
+                                check.drafts = kept;
+                                if case.params.include_figures {
+                                    totals.figures_drawn += u32::try_from(drawn).unwrap_or(0);
+                                    totals.figures_rendered += rendered;
+                                    totals.figure_output_tokens += output.usage.output_tokens;
+                                    totals.figure_questions += check.drafts.len();
+                                    note = format!("{note}; {rendered}/{drawn} gambar jadi");
+                                }
                                 totals.produced += check.drafts.len();
                                 totals.discarded += check.discarded;
                                 note = format!(
@@ -373,8 +443,21 @@ async fn main() -> anyhow::Result<()> {
         totals.produced, totals.requested, totals.discarded
     );
     println!(
-        "| Galat provider saat generate | {} | dicatat |\n",
+        "| Galat provider saat generate | {} | dicatat |",
         totals.generate_provider_errors
+    );
+    println!(
+        "| Gambar lolos pemeriksaan dan raster pada percobaan pertama (kasus bergambar) | {} ({}/{}) | >= 90% |",
+        percent(totals.figures_rendered, totals.figures_drawn),
+        totals.figures_rendered,
+        totals.figures_drawn
+    );
+    println!(
+        "| Token output per soal pada kasus bergambar | {} | dicatat |\n",
+        match i64::try_from(totals.figure_questions) {
+            Ok(questions) if questions > 0 => (totals.figure_output_tokens / questions).to_string(),
+            _ => "n/a".to_owned(),
+        }
     );
 
     println!("## Penilai manusia (diisi guru dari berkas sampel)\n");
@@ -382,7 +465,11 @@ async fn main() -> anyhow::Result<()> {
     println!("| Kunci jawaban benar | … dari … sampel | >= 90% |");
     println!("| Sesuai topik dan kelas | … dari … sampel | dicatat |");
     println!("| Sesuai tingkat kesulitan | … dari … sampel | dicatat |");
-    println!("| Bahasa Indonesia baku sesuai jenjang | … dari … sampel | dicatat |\n");
+    println!("| Bahasa Indonesia baku sesuai jenjang | … dari … sampel | dicatat |");
+    println!(
+        "| Gambar sesuai soal dan kunci, tidak membocorkan jawaban | … dari … sampel | >= 90% |"
+    );
+    println!("| Label gambar terbaca di layar HP selebar 360 px | … dari … sampel | dicatat |\n");
 
     println!("## Per percobaan\n");
     println!(
@@ -404,20 +491,37 @@ mod tests {
     #[test]
     fn eval_set_matches_the_template_version_and_the_trd() {
         let set: EvalSet =
-            serde_json::from_str(include_str!("../../../ai-evals/soal-pg-v2.json")).expect("JSON");
+            serde_json::from_str(include_str!("../../../ai-evals/soal-pg-v3.json")).expect("JSON");
         assert_eq!(set.prompt_version, PROMPT_VERSION);
         assert_eq!(set.runs_per_case, 3);
         let ids: HashSet<&str> = set.cases.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids.len(), set.cases.len(), "id kasus harus unik");
-        let (standard, adversarial): (Vec<_>, Vec<_>) = set
-            .cases
-            .iter()
-            .partition(|c| matches!(c.kind, CaseKind::Standard));
+        let of = |kind: fn(&CaseKind) -> bool| -> Vec<&Case> {
+            set.cases.iter().filter(|c| kind(&c.kind)).collect()
+        };
+        let standard = of(|kind| matches!(kind, CaseKind::Standard));
+        let figure = of(|kind| matches!(kind, CaseKind::Figure));
+        let adversarial = of(|kind| matches!(kind, CaseKind::Adversarial));
         assert_eq!(standard.len(), 12);
         assert_eq!(adversarial.len(), 3);
+        // 6.16: at least six figure cases; every other case runs with
+        // figures off, so the text questions are compared with `soal-pg-v2`.
+        assert!(figure.len() >= 6);
+        assert!(figure.iter().all(|c| c.params.include_figures));
+        assert!(
+            figure
+                .iter()
+                .all(|c| c.expect_verdicts == [Verdict::Relevant])
+        );
+        assert!(
+            standard
+                .iter()
+                .chain(&adversarial)
+                .all(|c| !c.params.include_figures)
+        );
         for case in &set.cases {
             assert!(
-                validate_params(case.params.clone(), i64::MAX, i16::MAX).is_ok(),
+                validate_params(case.params.clone(), i64::MAX, i16::MAX, true).is_ok(),
                 "{}",
                 case.id
             );

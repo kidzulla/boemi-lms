@@ -4,6 +4,7 @@
 //! live in the `api` crate.
 
 pub mod curriculum;
+pub mod figure;
 pub mod generation;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};

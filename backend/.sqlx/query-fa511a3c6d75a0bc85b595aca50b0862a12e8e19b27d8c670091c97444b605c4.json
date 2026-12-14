@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM images i\n         WHERE i.key = ANY($1)\n           AND NOT EXISTS (SELECT 1 FROM ai_generation_images gi WHERE gi.image_key = i.key)\n           AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.image_key = i.key)\n           AND NOT EXISTS (SELECT 1 FROM question_options o WHERE o.image_key = i.key)\n         RETURNING i.key, i.thumb_key",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "thumb_key",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "fa511a3c6d75a0bc85b595aca50b0862a12e8e19b27d8c670091c97444b605c4"
+}

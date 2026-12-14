@@ -12,6 +12,8 @@
 //! eval (`ai-eval`) runs exactly the code the application runs.
 
 use std::{
+    future::Future,
+    pin::Pin,
     sync::{
         Mutex, PoisonError,
         atomic::{AtomicI64, AtomicU32, Ordering},
@@ -24,8 +26,7 @@ use boemi_domain::ai::{
     generation::{
         AiQuestionSet, BATCH_CONCURRENCY, DiscardReason, DraftCheck, GENERATE_MAX_TOKENS_CAP,
         GenerateParams, RELEVANCE_MAX_TOKENS, RelevanceOutput, SCHEMA_RETRIES, TOP_UP_ROUNDS,
-        TRANSIENT_RETRIES, batch_sizes, check_drafts, escalated_cap, generate_max_tokens,
-        retry_delay,
+        TRANSIENT_RETRIES, batch_sizes, check_drafts, escalated_cap, generate_cap, retry_delay,
     },
 };
 use futures_util::{StreamExt, stream};
@@ -183,14 +184,80 @@ impl CallFailure {
     }
 }
 
+/// Turns a diagram that passed the allowlist into a picture (S20, ADR-26,
+/// `docs/TRD.md` 6.16). The application rasterizes it and stores the WebP;
+/// the eval only rasterizes. Kept behind a trait so this module stays free
+/// of the database and the image store.
+pub trait FigureRenderer: Send + Sync {
+    /// The image key of the picture, or `None` when the diagram could not be
+    /// rendered or stored: the question is then dropped, never shown without
+    /// the figure it refers to (K12).
+    fn render<'a>(
+        &'a self,
+        svg: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>>;
+}
+
+/// For callers that never ask for figures: every diagram is refused.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoFigures;
+
+impl FigureRenderer for NoFigures {
+    fn render<'a>(
+        &'a self,
+        _svg: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>> {
+        Box::pin(async { None })
+    }
+}
+
 /// Settings shared by both calls of one request.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct CallSettings<'a> {
     pub model: &'a str,
     /// Budget of one HTTP call; the whole request has its own deadline.
     pub call_timeout: Duration,
     pub pace: RetryPace,
     pub mode: &'a ModeMemory,
+    /// Where the diagrams of this request become pictures (S20).
+    pub figures: &'a dyn FigureRenderer,
+}
+
+impl std::fmt::Debug for CallSettings<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallSettings")
+            .field("model", &self.model)
+            .field("call_timeout", &self.call_timeout)
+            .field("pace", &self.pace)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Stage 4 of 6.16 for one answer: every draft that carries a checked
+/// diagram gets its picture, or is dropped with the reason counted. After
+/// this no draft holds SVG any more.
+async fn render_figures(check: &mut DraftCheck, renderer: &dyn FigureRenderer) {
+    if check.drafts.iter().all(|draft| draft.figure_svg.is_none()) {
+        return;
+    }
+    let mut kept = Vec::with_capacity(check.drafts.len());
+    for mut draft in std::mem::take(&mut check.drafts) {
+        let Some(svg) = draft.figure_svg.take() else {
+            kept.push(draft);
+            continue;
+        };
+        match renderer.render(&svg).await {
+            Some(image_key) => {
+                draft.image_key = Some(image_key);
+                kept.push(draft);
+            }
+            None => {
+                check.discarded += 1;
+                check.reasons.push(DiscardReason::FigureRenderFailed);
+            }
+        }
+    }
+    check.drafts = kept;
 }
 
 /// Names how an answer missed the schema, for the log: a fixed label derived
@@ -346,11 +413,12 @@ async fn generate_batch<P: AiProvider + Sync>(
     let option_count = usize::try_from(params.option_count).unwrap_or(0);
     let wanted = usize::try_from(count).unwrap_or(0);
     let prompt = generate_prompt(&batch);
-    let schema = generate_schema(params.option_count);
+    let schema = generate_schema(params.option_count, params.include_figures);
     let memory = settings.mode;
-    let mut cap = memory.cap_for(generate_max_tokens(
+    let mut cap = memory.cap_for(generate_cap(
         count,
         u32::try_from(params.option_count).unwrap_or(0),
+        params.include_figures,
     ));
     let mut schema_retries = 0;
     // Questions dropped by an earlier answer of this batch stay counted.
@@ -374,7 +442,9 @@ async fn generate_batch<P: AiProvider + Sync>(
             },
             option_count,
             wanted,
+            params.include_figures,
         );
+        render_figures(&mut check, settings.figures).await;
         check.discarded += parsed.malformed;
         check.reasons.extend(std::iter::repeat_n(
             DiscardReason::Malformed,
@@ -440,7 +510,7 @@ async fn generate_batch<P: AiProvider + Sync>(
     }
 }
 
-/// Call 2: the questions, as `soal-pg-v2`, already through `check_drafts`
+/// Call 2: the questions, as `soal-pg-v3`, already through `check_drafts`
 /// and without twins. Succeeds with at least one draft; fails only when not
 /// one question passed after every batch and the top-up round.
 pub async fn generate_questions<P: AiProvider + Sync>(
@@ -511,7 +581,7 @@ pub async fn generate_questions<P: AiProvider + Sync>(
 mod tests {
     use std::sync::Mutex;
 
-    use boemi_domain::ai::generation::{Difficulty, Level, Verdict};
+    use boemi_domain::ai::generation::{Difficulty, Level, Verdict, generate_max_tokens};
 
     use super::*;
     use crate::ai::provider::{GenerateOutput, ProviderResult};
@@ -574,6 +644,7 @@ mod tests {
             difficulty: Difficulty::Easy,
             option_count: 3,
             question_count: 2,
+            include_figures: false,
         }
     }
 
@@ -584,6 +655,7 @@ mod tests {
             pace: RetryPace::Fast,
             // A fresh memory per test; leaked so the settings stay `'static`.
             mode: Box::leak(Box::new(ModeMemory::default())),
+            figures: &NoFigures,
         }
     }
 
@@ -712,7 +784,7 @@ mod tests {
             }
         );
         let seen = provider.seen.lock().expect("lock");
-        assert_eq!(seen[0].0, "soal-pg-v2");
+        assert_eq!(seen[0].0, "soal-pg-v3");
         assert!(seen[0].1.contains("<<<Teks prosedur>>>"));
         assert_eq!(seen[0].2, generate_max_tokens(2, 3));
     }
@@ -846,6 +918,7 @@ mod tests {
         let provider = Counting::new(3);
         let request = GenerateParams {
             question_count: 12,
+            include_figures: false,
             ..params()
         };
         let set = generate_questions(&provider, &request, settings(), &UsageMeter::default())
@@ -869,6 +942,7 @@ mod tests {
         let provider = Counting::new(50);
         let request = GenerateParams {
             question_count: 23,
+            include_figures: false,
             ..params()
         };
         let set = generate_questions(&provider, &request, settings(), &UsageMeter::default())
@@ -957,5 +1031,158 @@ mod tests {
             RetryPace::Fast.delay(2, Some(Duration::from_secs(20))),
             Duration::from_millis(10)
         );
+    }
+
+    /// Renders every diagram to a key, except those containing `gagal`.
+    #[derive(Default)]
+    struct Recorded {
+        seen: Mutex<Vec<String>>,
+    }
+
+    impl FigureRenderer for Recorded {
+        fn render<'a>(
+            &'a self,
+            svg: &'a str,
+        ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>> {
+            Box::pin(async move {
+                let mut seen = self.seen.lock().expect("lock");
+                seen.push(svg.to_owned());
+                (!svg.contains("gagal"))
+                    .then(|| format!("questions/gambar-{}/full.webp", seen.len()))
+            })
+        }
+    }
+
+    fn svg(label: &str) -> String {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="5" height="5"/><text>{label}</text></svg>"#
+        )
+    }
+
+    fn figure_question(number: u32, figure: Option<&str>) -> Value {
+        serde_json::json!({
+            "text": format!("Soal bergambar {number}"),
+            "options": ["a", "b", "c"],
+            "answer_index": 0,
+            "figure_svg": figure,
+        })
+    }
+
+    fn figure_answer(items: Vec<Value>) -> Result<GenerateOutput, GenerateError> {
+        answer(
+            &serde_json::json!({ "questions": items }).to_string(),
+            10,
+            10,
+        )
+    }
+
+    fn figure_params() -> GenerateParams {
+        GenerateParams {
+            include_figures: true,
+            ..params()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_checked_diagram_becomes_an_image_key_and_the_svg_is_gone() {
+        let renderer = Recorded::default();
+        let settings = CallSettings {
+            figures: &renderer,
+            ..settings()
+        };
+        let provider = Scripted::new(vec![figure_answer(vec![
+            figure_question(1, Some(&svg("alas"))),
+            figure_question(2, None),
+        ])]);
+        let check = generate_questions(
+            &provider,
+            &figure_params(),
+            settings,
+            &UsageMeter::default(),
+        )
+        .await
+        .expect("drafts");
+        assert_eq!(check.drafts.len(), 2);
+        assert_eq!(
+            check.drafts[0].image_key.as_deref(),
+            Some("questions/gambar-1/full.webp")
+        );
+        assert_eq!(check.drafts[1].image_key, None);
+        assert!(check.drafts.iter().all(|draft| draft.figure_svg.is_none()));
+        assert_eq!(check.discarded, 0);
+        assert_eq!(renderer.seen.lock().expect("lock").len(), 1);
+        // The request asked for the figure field and the larger cap.
+        let seen = provider.seen.lock().expect("lock");
+        assert!(seen[0].1.contains("figure_svg"));
+        assert_eq!(seen[0].2, generate_cap(2, 3, true));
+        assert!(seen[0].2 > generate_max_tokens(2, 3));
+    }
+
+    #[tokio::test]
+    async fn a_question_whose_diagram_fails_is_dropped_and_replaced() {
+        let renderer = Recorded::default();
+        let settings = CallSettings {
+            figures: &renderer,
+            ..settings()
+        };
+        let provider = Scripted::new(vec![
+            figure_answer(vec![
+                // Refused by the allowlist: never reaches the renderer.
+                figure_question(1, Some("<svg><script/></svg>")),
+                // Passes the allowlist, cannot be drawn.
+                figure_question(2, Some(&svg("gagal"))),
+            ]),
+            // Nothing was kept, so the batch is asked once more.
+            figure_answer(vec![
+                figure_question(3, Some(&svg("baik"))),
+                figure_question(4, Some(&svg("gagal lagi"))),
+            ]),
+            // The top-up round replaces the one still missing.
+            figure_answer(vec![figure_question(5, None)]),
+        ]);
+        let check = generate_questions(
+            &provider,
+            &figure_params(),
+            settings,
+            &UsageMeter::default(),
+        )
+        .await
+        .expect("drafts");
+        let bodies: Vec<&str> = check.drafts.iter().map(|d| d.body.as_str()).collect();
+        assert_eq!(bodies, ["Soal bergambar 3", "Soal bergambar 5"]);
+        assert!(check.drafts[0].image_key.is_some());
+        assert_eq!(check.discarded, 3);
+        assert_eq!(
+            check.reason_counts(),
+            [("figure_invalid", 1), ("figure_render_failed", 2)]
+        );
+        assert_eq!(provider.calls(), 3);
+        assert_eq!(renderer.seen.lock().expect("lock").len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_diagram_nobody_asked_for_never_reaches_the_renderer() {
+        let renderer = Recorded::default();
+        let settings = CallSettings {
+            figures: &renderer,
+            ..settings()
+        };
+        let provider = Scripted::new(vec![
+            figure_answer(vec![
+                figure_question(1, Some(&svg("tidak diminta"))),
+                figure_question(2, None),
+            ]),
+            figure_answer(vec![figure_question(3, None)]),
+        ]);
+        let check = generate_questions(&provider, &params(), settings, &UsageMeter::default())
+            .await
+            .expect("drafts");
+        assert_eq!(check.drafts.len(), 2);
+        assert!(check.drafts.iter().all(|draft| draft.image_key.is_none()));
+        assert_eq!(check.reason_counts(), [("figure_invalid", 1)]);
+        assert!(renderer.seen.lock().expect("lock").is_empty());
+        let seen = provider.seen.lock().expect("lock");
+        assert!(!seen[0].1.contains("figure_svg"));
+        assert_eq!(seen[0].2, generate_max_tokens(2, 3));
     }
 }

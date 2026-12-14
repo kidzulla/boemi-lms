@@ -11,10 +11,12 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** Hanya menampilkan saran (dialog Sebagian relevan). */
+/** Hanya menampilkan saran. */
 export const HanyaBaca: Story = {};
 /** Tombol "Pakai saran" yang mengisi Bab atau subbab. */
 export const BisaDipilih: Story = { args: { onPick: () => undefined } };
+/** Pilihan lain sedang diproses (dialog Sebagian relevan). */
+export const Nonaktif: Story = { args: { onPick: () => undefined, disabled: true } };
 export const TeksPanjang: Story = {
   args: {
     label:

@@ -19,6 +19,8 @@ import { TextareaField } from "@/components/ui/textarea";
 import { firstErrorField } from "@/lib/admin/errors";
 import {
   AI_DATA_NOTE,
+  AI_FIGURES_LABEL,
+  AI_FIGURES_NOTE,
   AI_FORM_TITLE,
   AI_SUBMIT_LABEL,
   AI_TOPIC_PLACEHOLDER,
@@ -53,6 +55,8 @@ export interface AiGenerateFormProps {
   capacity: number;
   /** Batas soal sekali buat yang diatur sekolah. */
   questionLimit: number;
+  /** Sekolah mengizinkan gambar soal (S20): pilihan "Sertakan gambar bila perlu" tampil. */
+  figuresAvailable?: boolean;
   gradeHint?: string;
   subjectHint?: string;
   notice?: AiFormNotice;
@@ -73,7 +77,8 @@ const FIELD_ID: Record<string, string> = {
 /**
  * Form "Buat soal dengan AI": dialog di desktop, sheet bawah di HP (pola
  * `ImageUploadSheet`). State: terisi otomatis, kosong, galat validasi, room
- * hampir penuh, topik tidak relevan dengan saran, dan ditolak saat kirim.
+ * hampir penuh, topik tidak relevan dengan saran, ditolak saat kirim, dan
+ * pilihan gambar soal (tampil hanya bila sekolah mengizinkannya, S20).
  * Isian guru dikirim ke induk apa adanya; induk menyimpannya untuk dibuka lagi.
  */
 export function AiGenerateForm({
@@ -85,6 +90,7 @@ export function AiGenerateForm({
   dailyLimit,
   capacity,
   questionLimit,
+  figuresAvailable = false,
   gradeHint,
   subjectHint,
   notice,
@@ -118,7 +124,8 @@ export function AiGenerateForm({
       document.getElementById(FIELD_ID[first] ?? "")?.focus();
       return;
     }
-    onSubmit(values);
+    // Isian lama bisa berasal dari saat gambar masih diizinkan sekolah.
+    onSubmit({ ...values, includeFigures: figuresAvailable && values.includeFigures });
   };
 
   const topicLength = [...values.topic.trim()].length;
@@ -246,6 +253,34 @@ export function AiGenerateForm({
               disabled={submitting}
             />
           </div>
+          {figuresAvailable ? (
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="ai-include-figures"
+                className="flex items-start gap-3 text-sm font-medium text-text"
+              >
+                <input
+                  id="ai-include-figures"
+                  type="checkbox"
+                  className="mt-0.5 size-5 shrink-0 accent-primary-600"
+                  checked={values.includeFigures}
+                  disabled={submitting}
+                  aria-describedby="ai-include-figures-note"
+                  aria-invalid={errors.include_figures ? true : undefined}
+                  onChange={(event) => set("includeFigures", event.target.checked)}
+                />
+                <span>{AI_FIGURES_LABEL}</span>
+              </label>
+              <p id="ai-include-figures-note" className="pl-8 text-sm text-text-muted">
+                {AI_FIGURES_NOTE}
+              </p>
+              {errors.include_figures ? (
+                <p role="alert" className="pl-8 text-sm text-danger-600">
+                  {errors.include_figures}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
           <p className="text-sm text-text-muted">{AI_DATA_NOTE}</p>
           <DialogFooter>
             <Button

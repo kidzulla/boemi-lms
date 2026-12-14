@@ -13,6 +13,8 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tokio::sync::Semaphore;
 
+use crate::figure_raster;
+
 pub const MAX_PIXELS: u64 = 40_000_000;
 pub const LOGO_MAX_PX: u32 = 512;
 pub const FAVICON_SIZES: [u32; 2] = [32, 192];
@@ -35,6 +37,10 @@ pub enum ImageProcessError {
     Decode,
     #[error("Kompresi gambar melebihi batas waktu")]
     Timeout,
+    /// A diagram written by the AI that could not be turned into a picture
+    /// (S20). Never shown to a user: the question is dropped instead.
+    #[error("Diagram tidak bisa dirender")]
+    Render,
     #[error("Kompresi gambar gagal: {0}")]
     Internal(String),
 }
@@ -134,22 +140,19 @@ impl ImageProcessor {
         &self,
         bytes: Vec<u8>,
     ) -> Result<ProcessedQuestionImage, ImageProcessError> {
-        self.run(bytes, |img| {
-            let full = downscale(&img, QUESTION_FULL_MAX_PX)?;
-            let mut full_webp = encode_webp_lossy(&full, 80.0)?;
-            if full_webp.len() > QUESTION_FULL_TARGET_BYTES {
-                full_webp = encode_webp_lossy(&full, 70.0)?;
-            }
-            let thumb_webp = encode_webp_lossy(&downscale(&full, QUESTION_THUMB_MAX_PX)?, 75.0)?;
-            Ok(ProcessedQuestionImage {
-                sha256: sha256_hex(&full_webp),
-                width: full.width(),
-                height: full.height(),
-                full_webp,
-                thumb_webp,
-            })
-        })
-        .await
+        self.run(bytes, |img| question_image(&img)).await
+    }
+
+    /// A diagram the AI wrote as SVG (S20, `docs/TRD.md` 6.16): rasterized
+    /// by [`figure_raster::rasterize`], then stages 3–5 of the question
+    /// pipeline. Same semaphore and time budget as an upload, so a diagram
+    /// never runs beside another image job.
+    pub async fn process_figure(
+        &self,
+        svg: String,
+    ) -> Result<ProcessedQuestionImage, ImageProcessError> {
+        self.run_blocking(move || question_image(&figure_raster::rasterize(&svg)?))
+            .await
     }
 
     async fn run<T, F>(&self, bytes: Vec<u8>, work: F) -> Result<T, ImageProcessError>
@@ -160,22 +163,50 @@ impl ImageProcessor {
         if bytes.len() as u64 > self.max_bytes {
             return Err(ImageProcessError::TooLarge(self.max_bytes / 1_048_576));
         }
+        self.run_blocking(move || {
+            let img = decode(&bytes)?;
+            drop(bytes);
+            work(img)
+        })
+        .await
+    }
+
+    /// One job at a time on the blocking pool, within the time budget.
+    async fn run_blocking<T, F>(&self, work: F) -> Result<T, ImageProcessError>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> Result<T, ImageProcessError> + Send + 'static,
+    {
         let _permit = self
             .permits
             .acquire()
             .await
             .map_err(|_| ImageProcessError::Internal("semaphore closed".into()))?;
-        let task = tokio::task::spawn_blocking(move || {
-            let img = decode(&bytes)?;
-            drop(bytes);
-            work(img)
-        });
+        let task = tokio::task::spawn_blocking(work);
         match tokio::time::timeout(self.timeout, task).await {
             Ok(Ok(result)) => result,
             Ok(Err(join)) => Err(ImageProcessError::Internal(join.to_string())),
             Err(_) => Err(ImageProcessError::Timeout),
         }
     }
+}
+
+/// Stages 3–5 for a question picture: `full` WebP lossy q80 (q70 when the
+/// first pass is above 300 KB) at most 1600 px, plus the 400 px thumbnail.
+fn question_image(img: &DynamicImage) -> Result<ProcessedQuestionImage, ImageProcessError> {
+    let full = downscale(img, QUESTION_FULL_MAX_PX)?;
+    let mut full_webp = encode_webp_lossy(&full, 80.0)?;
+    if full_webp.len() > QUESTION_FULL_TARGET_BYTES {
+        full_webp = encode_webp_lossy(&full, 70.0)?;
+    }
+    let thumb_webp = encode_webp_lossy(&downscale(&full, QUESTION_THUMB_MAX_PX)?, 75.0)?;
+    Ok(ProcessedQuestionImage {
+        sha256: sha256_hex(&full_webp),
+        width: full.width(),
+        height: full.height(),
+        full_webp,
+        thumb_webp,
+    })
 }
 
 /// Validates magic bytes and pixel count, decodes, applies EXIF orientation,

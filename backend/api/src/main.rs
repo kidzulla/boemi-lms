@@ -137,12 +137,13 @@ fn spawn_housekeeping(state: &AppState) {
             if let Err(error) = boemi_api::services::ai_generation::reap_stale(&state, now).await {
                 tracing::warn!(%error, "penyapu permintaan generate soal gagal");
             }
-            match boemi_api::services::housekeeping::run(&pool, now).await {
+            match boemi_api::services::housekeeping::run(&pool, &state.images, now).await {
                 Ok(report) => tracing::info!(
                     sessions_deleted = report.sessions_deleted,
                     partitions_created = report.partitions_created,
                     ai_confirmations_expired = report.ai_confirmations_expired,
                     ai_drafts_cleared = report.ai_drafts_cleared,
+                    ai_figures_deleted = report.ai_figures_deleted,
                     "housekeeping selesai"
                 ),
                 Err(error) => tracing::warn!(%error, "housekeeping gagal"),

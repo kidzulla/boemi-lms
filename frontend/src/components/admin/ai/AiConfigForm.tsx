@@ -18,6 +18,8 @@ import { Select } from "@/components/ui/select";
 import { TextField } from "@/components/ui/text-field";
 import {
   CONSENT_TEXT,
+  FIGURES_HELP,
+  FIGURES_LABEL,
   PROVIDER_LABELS,
   PROVIDER_OPTIONS,
   formatDateTime,
@@ -64,7 +66,7 @@ function isProvider(value: string): value is AiProvider {
  * Aturan utama (FR-80): penyedia, endpoint, key, dan model hanya bisa disimpan
  * setelah uji koneksi berhasil dengan isian yang sama; mengubah salah satunya
  * membatalkan hasil uji. Server menegakkan aturan yang sama (`AI_NOT_VERIFIED`).
- * Batas boleh disimpan tanpa uji ulang. API key tidak pernah diisi dari
+ * Batas dan izin gambar soal (S20) boleh disimpan tanpa uji ulang. API key tidak pernah diisi dari
  * server: yang tampil hanya bentuk tersamarnya. Harga tidak diisi super admin:
  * perkiraan biaya memakai tabel harga bawaan aplikasi, dan batas token bulanan
  * diisi dalam juta token (1 = 1.000.000).
@@ -86,6 +88,7 @@ export function AiConfigForm({ config, onTest, onSave, onDelete }: AiConfigFormP
   const [monthlyLimit, setMonthlyLimit] = useState<number | null>(
     tokensToMillions(config.monthly_token_limit),
   );
+  const [figuresEnabled, setFiguresEnabled] = useState(config.figures_enabled);
   const [consent, setConsent] = useState(false);
   const [test, setTest] = useState<TestState>({ status: "idle" });
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -121,6 +124,7 @@ export function AiConfigForm({ config, onTest, onSave, onDelete }: AiConfigFormP
   const settingsDirty =
     dailyLimit !== config.daily_limit ||
     questionLimit !== config.max_questions_per_request ||
+    figuresEnabled !== config.figures_enabled ||
     monthlyTokens !== (config.monthly_token_limit ?? null);
   const needsConsent = !sameProvider;
   const canSave =
@@ -170,6 +174,7 @@ export function AiConfigForm({ config, onTest, onSave, onDelete }: AiConfigFormP
     setDailyLimit(config.daily_limit);
     setQuestionLimit(config.max_questions_per_request);
     setMonthlyLimit(tokensToMillions(config.monthly_token_limit));
+    setFiguresEnabled(config.figures_enabled);
   };
 
   const chooseProvider = (value: string) => {
@@ -225,6 +230,7 @@ export function AiConfigForm({ config, onTest, onSave, onDelete }: AiConfigFormP
         daily_limit: dailyLimit ?? 0,
         max_questions_per_request: questionLimit ?? 0,
         monthly_token_limit: monthlyTokens,
+        figures_enabled: figuresEnabled,
         consent: needsConsent ? consent : undefined,
       });
     } catch (err) {
@@ -452,6 +458,26 @@ export function AiConfigForm({ config, onTest, onSave, onDelete }: AiConfigFormP
           step="any"
           disabled={fieldsDisabled}
         />
+        <div className="flex flex-col gap-1">
+          <label
+            htmlFor="ai-figures"
+            className="flex items-start gap-3 text-sm font-medium text-text"
+          >
+            <input
+              id="ai-figures"
+              type="checkbox"
+              className="mt-0.5 size-5 shrink-0 accent-primary-600"
+              checked={figuresEnabled}
+              disabled={fieldsDisabled}
+              aria-describedby="ai-figures-help"
+              onChange={(e) => setFiguresEnabled(e.target.checked)}
+            />
+            <span>{FIGURES_LABEL}</span>
+          </label>
+          <p id="ai-figures-help" className="pl-8 text-sm text-text-muted">
+            {FIGURES_HELP}
+          </p>
+        </div>
       </section>
 
       <section aria-labelledby="ai-consent-title" className={CARD}>

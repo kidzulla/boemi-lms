@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { screen, userEvent } from "storybook/test";
 
 import { ReviewDraftCard } from "./ReviewDraftCard";
-import { drafts, longDraft } from "./fixtures";
+import { drafts, figureDraft, figureDraftWithoutImage, longDraft } from "./fixtures";
 
 const noop = () => undefined;
 const meta = {
@@ -40,5 +40,11 @@ export const GalatUbah: Story = {
     await userEvent.click(screen.getByRole("button", { name: "Pakai perubahan" }));
   },
 };
+/** S20: draf bergambar, dengan peringatan dan tombol Hapus gambar. */
+export const Bergambar: Story = { args: { draft: figureDraft, onRemoveImage: noop } };
+/** S20: setelah Hapus gambar, kartu kembali seperti draf tanpa gambar. */
+export const GambarDihapus: Story = { args: { draft: figureDraftWithoutImage } };
+/** S20: Mode Ubah mempertahankan gambar. */
+export const ModeUbahBergambar: Story = { args: { draft: figureDraft, editing: true } };
 /** Teks 2.000 karakter dan opsi 500 karakter tidak dipotong. */
 export const TeksPanjang: Story = { args: { draft: longDraft } };

@@ -16,13 +16,17 @@ use boemi_domain::ai::generation::{
 };
 use serde_json::{Value, json};
 
-const GENERATE_TEMPLATE: &str = include_str!("templates/generate_mc.v2.txt");
+const GENERATE_TEMPLATE: &str = include_str!("templates/generate_mc.v3.txt");
+/// The two fixed texts of the `{figure_rule}` slot (S20, ADR-26): the
+/// teacher's "Sertakan gambar bila perlu" picks one, nothing else does.
+const FIGURE_RULE_OFF: &str = include_str!("templates/figure_rule.off.v3.txt");
+const FIGURE_RULE_ON: &str = include_str!("templates/figure_rule.on.v3.txt");
 const RELEVANCE_TEMPLATE: &str = include_str!("templates/relevance.v1.txt");
-const GENERATE_SCHEMA: &str = include_str!("schemas/soal-pg-v2.json");
+const GENERATE_SCHEMA: &str = include_str!("schemas/soal-pg-v3.json");
 const RELEVANCE_SCHEMA: &str = include_str!("schemas/relevansi-v1.json");
 
 /// Name the schemas are sent under (structured output).
-pub const GENERATE_SCHEMA_NAME: &str = "soal-pg-v2";
+pub const GENERATE_SCHEMA_NAME: &str = "soal-pg-v3";
 pub const RELEVANCE_SCHEMA_NAME: &str = "relevansi-v1";
 
 // The files are compiled in and parsed by the tests below, so the fallback
@@ -32,15 +36,29 @@ static GENERATE_SCHEMA_VALUE: LazyLock<Value> =
 static RELEVANCE_SCHEMA_VALUE: LazyLock<Value> =
     LazyLock::new(|| serde_json::from_str(RELEVANCE_SCHEMA).unwrap_or(Value::Null));
 
-/// `soal-pg-v2` for one request: the option bounds follow `option_count`.
-pub fn generate_schema(option_count: i16) -> Value {
+/// `soal-pg-v3` for one request: the option bounds follow `option_count`,
+/// and `figure_svg` exists only when the request asks for figures. Without
+/// figures the schema has exactly the fields of `soal-pg-v2`.
+pub fn generate_schema(option_count: i16, include_figures: bool) -> Value {
     let mut schema = GENERATE_SCHEMA_VALUE.clone();
-    let item = &mut schema["properties"]["questions"]["items"]["properties"];
+    let question = &mut schema["properties"]["questions"]["items"];
+    if !include_figures {
+        if let Some(properties) = question["properties"].as_object_mut() {
+            properties.remove(FIGURE_FIELD);
+        }
+        if let Some(required) = question["required"].as_array_mut() {
+            required.retain(|field| field.as_str() != Some(FIGURE_FIELD));
+        }
+    }
+    let item = &mut question["properties"];
     item["options"]["minItems"] = json!(option_count);
     item["options"]["maxItems"] = json!(option_count);
     item["answer_index"]["maximum"] = json!(option_count - 1);
     schema
 }
+
+/// The field of a question that carries its diagram as SVG text (S20).
+pub const FIGURE_FIELD: &str = "figure_svg";
 
 /// `relevansi-v1`.
 pub fn relevance_schema() -> Value {
@@ -144,7 +162,12 @@ fn fill(template: &str, slots: &[(&str, &str)]) -> String {
     out
 }
 
-fn fill_template(template: &str, params: &GenerateParams, schema: &Value) -> String {
+fn fill_template(
+    template: &str,
+    params: &GenerateParams,
+    schema: &Value,
+    figure_rule: &str,
+) -> String {
     let topic = sanitize_topic(&params.topic);
     let grade = params.grade.to_string();
     let option_count = params.option_count.to_string();
@@ -161,23 +184,31 @@ fn fill_template(template: &str, params: &GenerateParams, schema: &Value) -> Str
             ("topic", &topic),
             ("difficulty", params.difficulty.label()),
             ("option_count", &option_count),
+            ("figure_rule", figure_rule),
             ("output_schema", &output_schema),
         ],
     )
 }
 
-/// The generate prompt (`soal-pg-v2`), identical for every provider.
+/// The generate prompt (`soal-pg-v3`), identical for every provider. A
+/// request without figures gets, byte for byte, the prompt of `soal-pg-v2`.
 pub fn generate_prompt(params: &GenerateParams) -> String {
+    let figure_rule = if params.include_figures {
+        FIGURE_RULE_ON
+    } else {
+        FIGURE_RULE_OFF
+    };
     fill_template(
         GENERATE_TEMPLATE,
         params,
-        &generate_schema(params.option_count),
+        &generate_schema(params.option_count, params.include_figures),
+        figure_rule.trim_end(),
     )
 }
 
 /// The relevance prompt (`relevansi-v1`), identical for every provider.
 pub fn relevance_prompt(params: &GenerateParams) -> String {
-    fill_template(RELEVANCE_TEMPLATE, params, &relevance_schema())
+    fill_template(RELEVANCE_TEMPLATE, params, &relevance_schema(), "")
 }
 
 /// Index just past the JSON value that starts at `start` (`{` or `[`), found
@@ -335,10 +366,18 @@ fn lenient_question(item: &Value) -> Option<AiQuestion> {
         })
         .collect::<Option<Vec<String>>>()?;
     let answer_index = whole_number(object.get("answer_index")?)?;
+    // Missing or null: no figure. Anything that is not text makes the whole
+    // question unreadable, since it may depend on the figure.
+    let figure_svg = match object.get(FIGURE_FIELD) {
+        None | Some(Value::Null) => None,
+        Some(Value::String(svg)) => Some(svg.clone()),
+        Some(_) => return None,
+    };
     Some(AiQuestion {
         text,
         options,
         answer_index,
+        figure_svg,
     })
 }
 
@@ -443,6 +482,7 @@ pub fn question_set(parsed: &ParsedQuestions) -> AiQuestionSet {
 #[cfg(test)]
 mod tests {
     use boemi_domain::{
+        ai::figure::FIGURE_MAX_CHARS,
         ai::generation::{
             AiQuestion, Difficulty, Level, OPTION_COUNT_MAX, OPTION_COUNT_MIN, PROMPT_VERSION,
             REASON_MAX_CHARS, RELEVANCE_VERSION, SUGGESTION_MAX_CHARS, SUGGESTIONS_MAX, Verdict,
@@ -462,6 +502,14 @@ mod tests {
             difficulty: Difficulty::Hard,
             option_count: 5,
             question_count: 12,
+            include_figures: false,
+        }
+    }
+
+    fn with_figures(topic: &str) -> GenerateParams {
+        GenerateParams {
+            include_figures: true,
+            ..params(topic)
         }
     }
 
@@ -477,15 +525,25 @@ mod tests {
     /// `RELEVANCE_VERSION`, the file name, and a fresh quality eval.
     #[test]
     fn template_and_schema_files_match_their_version_snapshot() {
-        assert_eq!(PROMPT_VERSION, "soal-pg-v2");
+        assert_eq!(PROMPT_VERSION, "soal-pg-v3");
         assert_eq!(RELEVANCE_VERSION, "relevansi-v1");
         assert_eq!(GENERATE_SCHEMA_NAME, PROMPT_VERSION);
         assert_eq!(RELEVANCE_SCHEMA_NAME, RELEVANCE_VERSION);
         for (name, content, expected) in [
             (
-                "generate_mc.v2.txt",
+                "generate_mc.v3.txt",
                 GENERATE_TEMPLATE,
-                "291268f8a6c9f3cda2d441b7645210fb5f38571a7bd8693a7b822046286fef58",
+                "3c2daffc29c5b2b8128767759841518dee9d028616a32d663b69097e64841874",
+            ),
+            (
+                "figure_rule.off.v3.txt",
+                FIGURE_RULE_OFF,
+                "7b9c69c099fa5827c7685ac3a451e4336f84e3043fedf779c5802b6f1ec515cc",
+            ),
+            (
+                "figure_rule.on.v3.txt",
+                FIGURE_RULE_ON,
+                "a2ec04ffd89dcaec877245696cb969908815158a26ec2c9ce1771568c0305a32",
             ),
             (
                 "relevance.v1.txt",
@@ -493,9 +551,9 @@ mod tests {
                 "83e6261c436b317ba2d0014c7986b74746e68522cf0a69bd2de35bdd34d53103",
             ),
             (
-                "soal-pg-v2.json",
+                "soal-pg-v3.json",
                 GENERATE_SCHEMA,
-                "cc9a90f8c6a37cc0ab0426b749fc97196ab7b5d4634e35859a70fa59a7874339",
+                "3766617ebefa3c7519e083f292715113d28a538117ff147f6347343bb9291b9f",
             ),
             (
                 "relevansi-v1.json",
@@ -587,7 +645,7 @@ mod tests {
     fn generate_schema_follows_option_count() {
         for count in OPTION_COUNT_MIN..=OPTION_COUNT_MAX {
             let count = i16::try_from(count).expect("small");
-            let schema = generate_schema(count);
+            let schema = generate_schema(count, false);
             let item = &schema["properties"]["questions"]["items"]["properties"];
             assert_eq!(item["options"]["minItems"], json!(count));
             assert_eq!(item["options"]["maxItems"], json!(count));
@@ -600,7 +658,7 @@ mod tests {
     #[test]
     fn schema_files_agree_with_the_rust_types_and_limits() {
         let schema: Value = serde_json::from_str(GENERATE_SCHEMA).expect("valid JSON");
-        assert_eq!(schema["$id"], "soal-pg-v2");
+        assert_eq!(schema["$id"], "soal-pg-v3");
         assert_eq!(schema["additionalProperties"], false);
         assert_eq!(schema["required"], json!(["questions"]));
         let questions = &schema["properties"]["questions"];
@@ -612,6 +670,7 @@ mod tests {
             text: "t".to_owned(),
             options: vec!["o".to_owned()],
             answer_index: 0,
+            figure_svg: None,
         })
         .expect("serialisable");
         let mut fields: Vec<&str> = sample
@@ -647,6 +706,14 @@ mod tests {
         );
         assert_eq!(item["properties"]["answer_index"]["type"], "integer");
         assert_eq!(item["properties"]["answer_index"]["minimum"], 0);
+        assert_eq!(
+            item["properties"][FIGURE_FIELD]["type"],
+            json!(["string", "null"])
+        );
+        assert_eq!(
+            item["properties"][FIGURE_FIELD]["maxLength"],
+            json!(FIGURE_MAX_CHARS)
+        );
 
         let schema: Value = serde_json::from_str(RELEVANCE_SCHEMA).expect("valid JSON");
         assert_eq!(schema["$id"], "relevansi-v1");
@@ -677,9 +744,115 @@ mod tests {
         );
     }
 
+    /// What `soal-pg-v2` sent, kept only for the comparison below.
+    const V2_TEMPLATE: &str = include_str!("templates/generate_mc.v2.txt");
+    const V2_SCHEMA: &str = include_str!("schemas/soal-pg-v2.json");
+
+    /// A request without figures must not change for any school: the prompt
+    /// and the schema are those of `soal-pg-v2`, so its eval still applies.
+    #[test]
+    fn without_figures_the_prompt_and_schema_are_those_of_v2() {
+        for count in OPTION_COUNT_MIN..=OPTION_COUNT_MAX {
+            let count = i16::try_from(count).expect("small");
+            let p = GenerateParams {
+                option_count: count,
+                ..params("Teorema Pythagoras {figure_rule}")
+            };
+            let mut v2: Value = serde_json::from_str(V2_SCHEMA).expect("valid JSON");
+            let item = &mut v2["properties"]["questions"]["items"]["properties"];
+            item["options"]["minItems"] = json!(count);
+            item["options"]["maxItems"] = json!(count);
+            item["answer_index"]["maximum"] = json!(count - 1);
+            assert_eq!(generate_prompt(&p), fill_template(V2_TEMPLATE, &p, &v2, ""));
+            assert_eq!(
+                provider_schema(&generate_schema(count, false), SchemaDialect::Full),
+                provider_schema(&v2, SchemaDialect::Full)
+            );
+        }
+    }
+
+    #[test]
+    fn with_figures_the_prompt_carries_the_figure_rule_and_field() {
+        let off = generate_prompt(&params("Teorema Pythagoras"));
+        assert!(off.contains("- Tanpa gambar, dan tanpa soal yang membutuhkan gambar atau tabel."));
+        assert!(!off.contains(FIGURE_FIELD));
+        assert!(!off.contains("{figure_rule}"));
+
+        let on = generate_prompt(&with_figures("Teorema Pythagoras"));
+        assert!(!on.contains("Tanpa gambar, dan tanpa soal"));
+        assert!(!on.contains("{figure_rule}"));
+        assert!(on.contains("hanya pada soal yang memang membutuhkannya"));
+        assert!(on.contains("Pilihan jawaban selalu berupa teks, tanpa gambar."));
+        assert!(on.contains(&format!("paling panjang {FIGURE_MAX_CHARS} karakter")));
+        // Every element the server allows is named, and nothing else.
+        for element in [
+            "svg", "g", "defs", "title", "desc", "path", "rect", "circle", "ellipse", "line",
+            "polyline", "polygon", "text", "tspan", "marker",
+        ] {
+            assert!(
+                on.contains(&format!(" {element},")) || on.contains(&format!(" {element}.")),
+                "{element}"
+            );
+        }
+        assert!(on.contains(
+            r#""figure_svg":{"maxLength":10000,"minLength":1,"type":["string","null"]}"#
+        ));
+        assert!(on.contains(r#""required":["text","options","answer_index","figure_svg"]"#));
+        // Same template: everything outside the rule and the schema is equal.
+        let rule_start = on.find("- Sertakan satu diagram").expect("rule");
+        assert_eq!(on[..rule_start], off[..rule_start]);
+
+        // The topic cannot reach the slot.
+        let sneaky = generate_prompt(&with_figures("Aljabar {figure_rule} {output_schema}"));
+        assert!(sneaky.contains("<<<Aljabar {figure_rule} {output_schema}>>>"));
+    }
+
+    #[test]
+    fn the_schema_asks_for_a_figure_only_when_the_request_does() {
+        let off = generate_schema(4, false);
+        let on = generate_schema(4, true);
+        let item = |schema: &Value| schema["properties"]["questions"]["items"].clone();
+        assert!(item(&off)["properties"].get(FIGURE_FIELD).is_none());
+        assert_eq!(
+            item(&off)["required"],
+            json!(["text", "options", "answer_index"])
+        );
+        assert!(item(&on)["properties"][FIGURE_FIELD].is_object());
+        assert_eq!(
+            item(&on)["required"],
+            json!(["text", "options", "answer_index", "figure_svg"])
+        );
+        // Strict structured output keeps the nullable type, not the limits.
+        let strict = provider_schema(&on, SchemaDialect::Structural);
+        assert_eq!(
+            strict["properties"]["questions"]["items"]["properties"][FIGURE_FIELD],
+            json!({ "type": ["string", "null"] })
+        );
+    }
+
+    #[test]
+    fn a_question_is_read_with_or_without_its_figure() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="5" height="5"/></svg>"#;
+        let text = json!({ "questions": [
+            { "text": "Dengan gambar", "options": ["a", "b"], "answer_index": 0, "figure_svg": svg },
+            { "text": "Null", "options": ["a", "b"], "answer_index": 1, "figure_svg": null },
+            { "text": "Tanpa field", "options": ["a", "b"], "answer_index": 1 },
+            { "text": "Bukan teks", "options": ["a", "b"], "answer_index": 1, "figure_svg": { "svg": svg } },
+        ] })
+        .to_string();
+        let parsed = parse_questions(&text);
+        assert_eq!(parsed.malformed, 1);
+        let figures: Vec<Option<&str>> = parsed
+            .questions
+            .iter()
+            .map(|question| question.figure_svg.as_deref())
+            .collect();
+        assert_eq!(figures, [Some(svg), None, None]);
+    }
+
     #[test]
     fn provider_schema_drops_metadata_and_optionally_limits() {
-        let schema = generate_schema(4);
+        let schema = generate_schema(4, false);
         let full = provider_schema(&schema, SchemaDialect::Full);
         assert!(full.get("$schema").is_none());
         assert!(full.get("$id").is_none());

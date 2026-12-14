@@ -28,6 +28,7 @@ export const aiStatus: AiStatusResponse = {
   subjects: SUBJECTS,
   suggested_grade: 8,
   suggested_subject: "Matematika",
+  figures_available: false,
 };
 
 export const params: AiGenerateParams = {
@@ -38,6 +39,7 @@ export const params: AiGenerateParams = {
   difficulty: "medium",
   option_count: 4,
   question_count: 3,
+  include_figures: false,
 };
 
 export const formValues: AiFormValues = {
@@ -47,6 +49,7 @@ export const formValues: AiFormValues = {
   difficulty: "medium",
   optionCount: 4,
   questionCount: 10,
+  includeFigures: false,
 };
 
 export const emptyFormValues: AiFormValues = { ...formValues, grade: null, subject: "", topic: "" };
@@ -71,6 +74,27 @@ export const drafts: AiDraft[] = [
     0,
   ),
 ];
+
+/**
+ * Gambar contoh untuk draf bergambar (S20). Di aplikasi gambarnya WebP dari
+ * server; di story dan tes cukup data URL kecil yang digambar sendiri.
+ */
+export const FIGURE_URL = `data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300"><rect width="400" height="300" fill="white"/><polygon points="70,240 330,240 70,70" fill="none" stroke="black" stroke-width="4"/><text x="200" y="272" font-size="22" text-anchor="middle">8 cm</text><text x="40" y="160" font-size="22" text-anchor="middle">6 cm</text></svg>',
+)}`;
+
+export const figureDraftWithoutImage: AiDraft = draft(
+  "Perhatikan segitiga siku-siku pada gambar. Panjang sisi miringnya adalah …",
+  ["8 cm", "10 cm", "12 cm", "14 cm"],
+  1,
+);
+
+export const figureDraft: AiDraft = {
+  ...figureDraftWithoutImage,
+  image_key: "questions/3f1c9a/full.webp",
+  image_url: FIGURE_URL,
+  image_thumb_url: FIGURE_URL,
+};
 
 export const longDraft: AiDraft = draft(
   "Soal panjang. ".repeat(140).trim(),

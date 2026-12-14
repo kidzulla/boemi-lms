@@ -98,6 +98,7 @@ Basis: shadcn/ui (komponen Radix + Tailwind yang disalin ke repo, bisa diubah be
 | `ImageUploadSheet` | Tulis Soal | pilih (desktop: seret; HP: bottom sheet galeri/kamera), mengecilkan, mengunggah, ditolak, terunggah + ukuran sebelum → sesudah |
 | `RoomShareCard`, `RoomDetailCard` | Room Aktif | default, Room ID tersalin, link tersalin, tanpa kelas sasaran |
 | `ActivateRoomDialog`, `CloseRoomDialog` | Tulis Soal, Pratinjau, Room Aktif | default, memproses, ada soal tanpa kunci / tanpa siswa berjalan |
+| `ExportQuestionsDialog` + `ExportQuestionsControl` (S21) | Tulis Soal | default (PDF, 1 kolom, kunci ikut), Word dipilih, 2 kolom, tanpa kunci, ada soal tanpa kunci (info), PDF tidak tersedia karena aksara (peringatan + nomor soal, Word terpilih), menyiapkan file (tombol memproses, pilihan terkunci), gagal (banner error + coba lagi), room tanpa soal (tombol pembuka nonaktif + alasan) |
 | `BrandingProvider` | Root aplikasi | memuat, siap, gagal (pakai cache atau default) |
 | `SchoolLogo` | Header, login, setup | logo, fallback inisial, memuat |
 | `BrandColorField` | Profil & Tampilan Sekolah | color picker: area gradasi + slider rona + input hex + 8 warna populer + skala 50–900 dari warna terpilih (tingkat < 4,5:1 dicoret dan disabled); valid + pratinjau, kontras kurang (error) |
@@ -175,22 +176,23 @@ Desain: canvas "Quiziz M2 · Buat soal dengan AI (guru)" (frame 1A–9D) dan spe
 | --- | --- | --- |
 | `AiGenerateButton` | Tulis Soal, `PageHead`, kiri Aktifkan room | aktif + sisa jatah, nonaktif jatah habis, room penuh, batas bulanan, terkunci saat menunggu, draf menunggu ditinjau, tidak tampil (fitur tidak Aktif atau soal terkunci). Ikon lucide `ListPlus`. Keterangan di bawah tombol lewat `aria-describedby` |
 | `AiGenerateForm` | Tulis Soal | `Dialog` lg (desktop) / sheet bawah pola `ImageUploadSheet` (HP): terisi otomatis, kosong, galat validasi, hampir penuh, tidak relevan + saran, ditolak saat kirim (jatah, bulanan, fitur) |
-| `SegmentedControl` (`ui/`) | Form generate | radiogroup, pilihan aktif `primary-50`/`primary-700` + ikon centang, panah kiri/kanan |
-| `SuggestionChip` (`ui/`) | Form, dialog relevansi | chip `rounded-full` border `border`, ikon `Lightbulb`; di form mengisi Bab atau subbab saat diklik |
+| `SegmentedControl` (`ui/`) | Form generate, dialog ekspor soal (S21) | radiogroup, pilihan aktif `primary-50`/`primary-700` + ikon centang, panah kiri/kanan, satu pilihan nonaktif (dilewati panah) |
+| `SuggestionChip` (`ui/`) | Form, dialog relevansi | chip `rounded-full` border `border`, ikon `Lightbulb`; tombol "Pakai saran": di form mengisi Bab atau subbab, di dialog relevansi membuka form dengan saran itu; nonaktif selama pilihan lain diproses |
 | `AiGenerationStatusCard` | Tulis Soal | `role="status"`: tahap Memeriksa topik / Membuat soal / Memeriksa format soal, Batalkan, alasan editor terkunci, varian dilanjutkan dari tab lain |
 | `AiDraftsReadyCard` | Tulis Soal | border `success-600/40`, ikon centang, Tinjau draf (primary) dan Buang draf; menyebut sampai kapan draf tersimpan (K8) |
-| `RelevanceDialog` | Tulis Soal | `Dialog` md tanpa X (`alertdialog`), `Banner` warning, kotak topik `surface-muted`, chip saran, dua pilihan sama lebar; Escape = Ubah topik |
+| `RelevanceDialog` | Tulis Soal | `Dialog` md tanpa X (`alertdialog`), `Banner` warning, kotak topik `surface-muted`, chip saran yang bisa diklik (membatalkan permintaan seperti Ubah topik, lalu membuka form dengan Bab atau subbab berisi saran itu), dua pilihan sama lebar; Escape = Ubah topik; semua pilihan nonaktif selama satu diproses |
 | `ReviewDraftCard` | Tinjau draf soal | Belum diputuskan / Diterima / Diubah / Dibuang (dilipat + Kembalikan) / Sedang diubah; kunci = `success-50` + border `success-600` + ikon + teks "Kunci"; teks AI `pre-wrap`, tidak dipotong |
 | `ReviewSaveBar` | Tinjau draf soal | menempel di bawah: jumlah + rentang nomor, "Simpan ke room · {n} soal", nonaktif dengan alasan |
 | `StatusBadge` (tambahan) | Tinjau draf soal | kind `draft_undecided`, `draft_accepted`, `draft_modified`, `draft_discarded`, `draft_editing` |
 
 1. Tombol di `PageHead` Tulis Soal; keterangan sisa jatah atau alasan nonaktif selalu terbaca di bawahnya. Fitur tidak Aktif: tombol tidak tampil; batas bulanan tercapai: tampil nonaktif dengan alasannya.
-2. Form di dialog (desktop) / sheet (HP). Isian lama dipertahankan sampai simpan berhasil atau guru meninggalkan halaman, supaya Ubah topik, Tidak relevan, dan Coba lagi membuka form dengan isian yang sama.
+2. Form di dialog (desktop) / sheet (HP). Isian lama dipertahankan sampai simpan berhasil atau guru meninggalkan halaman, supaya Ubah topik, Tidak relevan, dan Coba lagi membuka form dengan isian yang sama. Memilih saran di dialog Sebagian relevan membuka form yang sama dengan Bab atau subbab diganti saran itu (isian lain tetap); guru masih harus menekan Buat soal, dan jatah tidak berkurang.
 3. Menunggu: kartu status di atas editor; editor, Ubah pengaturan, dan Aktifkan room `inert` dan redup; Pratinjau tetap aktif; satu jalan keluar: Batalkan. Polling mengikuti `poll_after_ms`.
 4. Selesai: kartu draf siap di editor, guru memilih kapan meninjau (tidak pindah layar sendiri). Draf yang belum disimpan ditawarkan lagi setelah muat ulang sampai 24 jam (K8), dan bisa dibuang.
 5. Tinjauan: layar terpisah di `?tinjau={id}`, kartu per draf, bar simpan menempel. Diubah dihitung diterima; Terima semua hanya mengenai yang belum diputuskan. Meninggalkan layar setelah ada keputusan meminta konfirmasi.
 6. Simpan: kembali ke editor, toast, soal pertama yang baru dibuka; soal tersimpan adalah soal biasa tanpa label AI.
 7. Teks dari AI (draf, alasan, saran) selalu teks biasa: tanpa `dangerouslySetInnerHTML`, tanpa markdown.
+8. Gambar pada draf (S20, ADR-26): pilihan "Sertakan gambar bila perlu" di form hanya tampil bila super admin menyalakan sakelarnya di Asisten AI, dan bawaannya tidak dicentang. Kartu draf bergambar menampilkan gambar soal biasa (WebP dari server, bukan SVG) di bawah teks soal, peringatan tetap berwarna `warning`, dan tombol Hapus gambar; Mode Ubah mempertahankan gambar. Pilihan jawaban tidak pernah bergambar.
 
 ## 6. Spesifikasi halaman mengerjakan ujian
 
@@ -272,6 +274,9 @@ Pesan berikut berasal dari PRD; pakai kalimat yang sama persis.
 | Gambar dikecilkan | {ukuran asal} → {ukuran akhir} setelah dikecilkan otomatis · Terunggah |
 | Nilai saat room Aktif | Nilai sementara, belum terlihat siswa / Dihitung dari {n} siswa yang sudah mengirim. Siswa melihat nilai setelah room ditutup. |
 | Unduh rekap (`.xlsx`) | Unduh rekap / Menyiapkan rekap… / Rekap diunduh / Rekap gagal diunduh |
+| Ekspor soal (S21), tombol dan dialog | Ekspor soal / Unduh naskah soal siap cetak ukuran A4. / Format file: PDF · Word (.docx) / Tata letak: 1 kolom · 2 kolom / Sertakan kunci jawaban / Kunci dicetak di halaman terakhir yang terpisah, khusus guru. / Batal / Ekspor / Menyiapkan file… |
+| Ekspor soal (S21), keterangan pilihan | PDF: Siap cetak, tampilan sama di semua perangkat. / Word: Bisa disunting dulu di Word, WPS, atau Google Docs. / 2 kolom: Hemat kertas, cocok untuk soal pendek. |
+| Ekspor soal (S21), hasil dan kendala | Soal diekspor / Soal gagal diekspor. Coba lagi. / Gambar soal gagal dimuat. Periksa koneksi, lalu coba lagi. / Belum ada soal untuk diekspor. / PDF belum mendukung sebagian aksara di {tempat}. Pakai format Word (.docx). (`{tempat}`: "soal nomor 3, 7", "judul atau kop", atau keduanya digabung "dan") / {n} soal belum punya kunci jawaban. Di lembar kunci ditulis tanda strip. |
 | Mode pengawas, tambah room | Tambah room / Masukkan Room ID ujian yang kamu awasi. / Hanya room yang sedang Aktif yang bisa diawasi. / Tambah |
 | Room yang diawasi | Room yang diawasi / {n} siswa sudah masuk / Belum ada room yang diawasi / Berhenti mengawasi room ini? |
 | Mode pengawas, room tidak valid | Room tidak tersedia |
@@ -321,6 +326,10 @@ Pesan berikut berasal dari PRD; pakai kalimat yang sama persis.
 | Buat soal dengan AI, gagal (S19) | Soal belum berhasil dibuat. Coba lagi sebentar lagi. Jatah hari ini tidak berkurang. / AI tidak menjawab tepat waktu. Kurangi jumlah soal atau coba lagi sebentar lagi. Jatah hari ini tidak berkurang. / Soal dari AI belum sesuai format. Coba lagi sebentar lagi. Jatah hari ini tidak berkurang. / Soalnya terlalu banyak untuk sekali buat. Kurangi jumlah soal lalu coba lagi. Jatah hari ini tidak berkurang. / Soal belum bisa dibuat karena pengaturan AI sekolah perlu diperiksa. Hubungi admin sekolah. Jatah hari ini tidak berkurang. (tanpa tombol Coba lagi) / Coba lagi / Bisa dipakai lagi mulai {tanggal}. |
 | Buat soal dengan AI, draf siap (S19) | {n} draf soal siap ditinjau / Belum ada soal yang masuk ke room. Tinjau dan pilih soal yang ingin disimpan. / bisa ditinjau sampai {tanggal}, {jam} / Tinjau draf / Buang draf / Buang draf soal? / {n} draf ini dihapus dan tidak bisa dikembalikan. / Draf soal dibuang. |
 | Tinjau draf soal (S19) | Tinjau draf soal / Periksa setiap soal dan kunci jawabannya sebelum disimpan. AI bisa keliru. / Kembali ke editor / Terima semua / {a} diterima · {b} belum diputuskan · {c} dibuang / draf tersimpan sampai {tanggal}, {jam} / Draf {n} / Belum diputuskan / Diterima / Diubah / Dibuang / Sedang diubah / Kunci / Terima / Ubah / Buang / Kembalikan / Teks soal / Pilihan jawaban / Kunci jawaban / Jadikan kunci / Tambah opsi / Batal / Pakai perubahan / {n} dari {diminta} soal berhasil dibuat / {n} soal dibuang karena formatnya tidak lengkap. / Butuh soal tambahan? Buat soal lagi dari editor; itu memakai jatah baru. |
+| Asisten AI, gambar soal (S20) | Izinkan AI membuat gambar soal / Gambar berupa diagram sederhana, misalnya bangun datar atau grafik. Soal bergambar memakai lebih banyak token. Guru tetap memilih sendiri di setiap permintaan. |
+| Buat soal dengan AI, gambar (S20) | Sertakan gambar bila perlu / Gambar hanya dibuat untuk soal yang memang membutuhkannya, dan hanya pada soal, bukan pada pilihan jawaban. |
+| Tinjau draf soal, gambar (S20) | Periksa gambarnya: ukuran, sudut, dan label bisa keliru. / Hapus gambar / Gambar draf {n} |
+| Buat soal dengan AI, gambar ditolak server (S20) | Gambar soal belum diizinkan admin sekolah. |
 | Tinjau draf soal, simpan (S19) | Simpan ke room / Simpan ke room · {n} soal / {n} soal ditambahkan di akhir daftar (soal {a}–{b}). Draf yang belum diterima tidak ikut disimpan. / Terima minimal satu soal untuk menyimpan. / Selesaikan dulu soal yang sedang diubah. / {n} soal ditambahkan ke room. / Soal belum tersimpan / Room ini hanya bisa menampung {n} soal lagi. Buang {k} soal yang diterima agar bisa disimpan. / Room ini sudah diaktifkan di tab atau perangkat lain, jadi draf tidak bisa disimpan ke room ini. / Kembali ke room / Draf tidak bisa disimpan karena room sudah aktif. / Draf ini sudah disimpan atau tidak berlaku lagi. / Kembali ke editor soal |
 | Tinjau draf soal, meninggalkan layar (S19) | Tinggalkan halaman ini? / Pilihan dan perubahan di layar ini akan hilang. Draf masih bisa ditinjau lagi sampai {tanggal}, {jam}. / Tetap di sini / Tinggalkan |
 
@@ -340,7 +349,7 @@ Frontend punya 24 halaman MVP di bawah empat area, ditambah 3 halaman pengawas p
 | `/guru/room` | Guru | Daftar room + filter status & mapel, progres, rata-rata; tombol Buat Room | FR-39 |
 | `/guru/room/baru` | Guru | Desain 03: kartu Detail ujian (kelas sasaran `ClassMultiSelect`, jadwal `DateRangePicker`, durasi, Pembukaan, pengacakan, batas pelanggaran fokus dengan `NumberField` stepper di S15) + kolom Langkah membuat ujian; Simpan dan tulis soal → Tulis Soal | FR-01–04, FR-68 |
 | `/guru/room/:id` | Guru | Desain 07 (Aktif): `RoomShareCard` + `RoomDetailCard`, 4 kartu angka, tab Progres/Nilai, Duplikat / Tutup room (dialog 08). Desain 09 (Ditutup): banner ditutup, 4 kartu, tab Nilai, Unduh rekap, Duplikat untuk susulan. Draf → `/soal` | FR-05–10 |
-| `/guru/room/:id/soal` | Guru | Desain 04: `QuestionList` (seret) / `QuestionNumberGrid` (HP) + `QuestionEditor` satu soal, gambar lewat `ImageUploadSheet` (04b), banner kesiapan, Pratinjau + Aktifkan room (dialog 06); terkunci setelah aktif | FR-05–07, FR-11–14 |
+| `/guru/room/:id/soal` | Guru | Desain 04: `QuestionList` (seret) / `QuestionNumberGrid` (HP) + `QuestionEditor` satu soal, gambar lewat `ImageUploadSheet` (04b), banner kesiapan, Pratinjau + Ekspor soal (S21, semua status room) + Aktifkan room (dialog 06); terkunci setelah aktif | FR-05–07, FR-11–14, FR-107–113 |
 | `/guru/room/:id/soal?tinjau={id}` | Guru | (S19) Tinjau draf soal dari AI (5.5): kartu Terima / Ubah / Buang, Terima semua, Simpan ke room; konfirmasi saat meninggalkan setelah ada keputusan | FR-95–FR-98 |
 | `/guru/room/:id/pratinjau` | Guru | Desain 05: tab 1. Halaman pembukaan / 2. Pengerjaan soal, seperti tampilan siswa, tanpa timer berjalan dan tanpa menyimpan jawaban | FR-15 |
 | `/guru/room/:id/progres` | Guru | Halaman room, tab Progres: filter status + jumlah, sisa waktu / waktu kirim, pelanggaran fokus, refresh 30 detik; S15: pelanggaran "{aktif} dari {batas}" + tombol Amnesti di kolom Aksi | FR-40, FR-71, FR-72 |

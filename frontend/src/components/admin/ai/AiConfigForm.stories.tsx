@@ -90,6 +90,11 @@ export const Aktif: Story = { args: { config: activeConfig } };
 /** Custom tersimpan: tidak ada informasi harga, batas token bulanan 2 juta. */
 export const CustomTersimpan: Story = { args: { config: customConfig } };
 
+/** S20: sakelar gambar soal sudah dinyalakan super admin. */
+export const GambarSoalDiizinkan: Story = {
+  args: { config: { ...activeConfig, figures_enabled: true } },
+};
+
 /** Artboard G: enam penyebab uji koneksi gagal. */
 export const UjiGagalKeySalah: Story = {
   args: { onTest: failWith("invalid_key") },

@@ -3,11 +3,11 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AiStatusResponse, RoomItem } from "@/api/client";
+import { api, type AiGenerationResponse, type AiStatusResponse, type RoomItem } from "@/api/client";
 import { aiKeys, formValuesForRoom, initialFormValues } from "@/lib/teacher";
 
 import { useAiAssist } from "./AiAssist";
-import { aiStatus, formValues } from "./fixtures";
+import { aiStatus, formValues, partialGeneration } from "./fixtures";
 
 const SUBJECTS = ["Matematika", "Informatika", "Bahasa Inggris"];
 
@@ -126,5 +126,56 @@ describe("isian bawaan Buat soal dengan AI per room", () => {
     expect(within(second.dialog).getByRole("combobox", { name: /Kelas/ })).toHaveTextContent(
       "Kelas 9",
     );
+  });
+});
+
+describe("saran topik di dialog Sebagian relevan", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("memilih saran membatalkan permintaan dan membuka form dengan topik saran itu", async () => {
+    // Permintaan room ini sedang menunggu jawaban guru (dimulai sebelum muat ulang).
+    let activeId: string | null = partialGeneration.id;
+    const cancelled: AiGenerationResponse = {
+      ...partialGeneration,
+      status: "cancelled",
+      poll_after_ms: null,
+    };
+    const answer = (data: unknown) => Promise.resolve({ data, response: new Response() });
+    vi.spyOn(api, "GET").mockImplementation(((path: string) =>
+      answer(
+        path.endsWith("/ai-status")
+          ? { ...statusFor("Matematika", 7), active_generation_id: activeId }
+          : partialGeneration,
+      )) as never);
+    const post = vi.spyOn(api, "POST").mockImplementation((() => {
+      activeId = null;
+      return answer(cancelled);
+    }) as never);
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <Harness room={mathRoom} />
+      </QueryClientProvider>,
+    );
+
+    const user = userEvent.setup();
+    const warning = await screen.findByRole("alertdialog", { name: "Periksa topik dulu" });
+    await user.click(
+      within(warning).getByRole("button", { name: "Pakai saran: SPLDV metode eliminasi" }),
+    );
+
+    // Sama seperti Ubah topik: permintaan dibatalkan, jatah tidak berkurang.
+    expect(post).toHaveBeenCalledExactlyOnceWith(
+      "/teacher/rooms/{id}/ai-generations/{gid}/cancel",
+      { params: { path: { id: mathRoom.id, gid: partialGeneration.id } } },
+    );
+    const form = await screen.findByRole("dialog", { name: "Buat soal dengan AI" });
+    expect(within(form).getByRole("textbox", { name: /Bab atau subbab/ })).toHaveValue(
+      "SPLDV metode eliminasi",
+    );
+    // Isian lain tetap dari permintaan yang dibatalkan, bukan dari saran room.
+    expect(within(form).getByRole("combobox", { name: /Kelas/ })).toHaveTextContent("Kelas 8");
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   });
 });

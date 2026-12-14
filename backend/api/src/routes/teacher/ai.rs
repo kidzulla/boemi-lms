@@ -43,6 +43,10 @@ pub struct AiStatusResponse {
     pub daily_limit: i16,
     /// Paling banyak soal dalam satu permintaan, diatur super admin (1–50).
     pub max_questions_per_request: i16,
+    /// `true` bila super admin mengizinkan gambar soal (S20): form menampilkan
+    /// pilihan "Sertakan gambar bila perlu". `false` = `include_figures`
+    /// ditolak dengan `422`.
+    pub figures_available: bool,
     /// Kapan jatah harian pulih: awal hari berikutnya menurut `REPORT_UTC_OFFSET`.
     #[serde(with = "time::serde::rfc3339")]
     pub quota_resets_at: OffsetDateTime,

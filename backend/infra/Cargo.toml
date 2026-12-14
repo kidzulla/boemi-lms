@@ -16,6 +16,7 @@ hmac = { workspace = true }
 image = { workspace = true }
 moka = { workspace = true }
 rand = { workspace = true }
+resvg = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 sqlx = { workspace = true }

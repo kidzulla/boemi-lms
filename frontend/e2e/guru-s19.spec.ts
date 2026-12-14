@@ -230,4 +230,26 @@ test.describe("guru membuat soal dengan AI", () => {
       .click();
     await expect(form.getByLabel("Bab atau subbab")).toHaveValue("Topik contoh pertama");
   });
+
+  test("saran di peringatan Sebagian relevan membuka form dengan topik saran itu", async ({
+    page,
+  }) => {
+    await loginAndOpenRoom(page, teacher);
+    const hint = page.getByText(/^Sisa \d+ dari 50 hari ini$/);
+    const before = await hint.textContent();
+    await submitForm(page, "Materi sebagian dari kelas lain", 3);
+    const warning = page.getByRole("alertdialog", { name: "Periksa topik dulu" });
+    await warning.getByRole("button", { name: "Pakai saran: Topik contoh kedua" }).click();
+
+    // Permintaan dibatalkan dan form terbuka lagi: topik diganti saran, isian lain tetap.
+    const form = page.getByRole("dialog", { name: "Buat soal dengan AI" });
+    await expect(form.getByLabel("Bab atau subbab")).toHaveValue("Topik contoh kedua");
+    await expect(form.getByLabel("Jumlah soal")).toHaveValue("3");
+    await expect(warning).toBeHidden();
+
+    // Jatah tidak berkurang, dan editor tidak tertinggal terkunci.
+    await form.getByRole("button", { name: "Batal" }).click();
+    await expect(page.getByText(before ?? "")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Buat soal dengan AI" })).toBeEnabled();
+  });
 });

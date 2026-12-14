@@ -10,6 +10,7 @@ import {
   aiButtonState,
   failureMessage,
   failureRetryable,
+  formValuesFromParams,
   initialFormValues,
   maxQuestionCount,
   requestSummary,
@@ -18,6 +19,7 @@ import {
   toReviewItems,
   validateDraft,
   validateForm,
+  withoutImage,
 } from "@/lib/teacher";
 
 import { AiGenerateButton } from "./AiGenerateButton";
@@ -26,7 +28,16 @@ import { AiDraftsReadyCard, AiGenerationStatusCard } from "./AiGenerationStatusC
 import { RelevanceDialog } from "./RelevanceDialog";
 import { ReviewDraftCard } from "./ReviewDraftCard";
 import { ReviewSaveBar } from "./ReviewSaveBar";
-import { SUBJECTS, aiStatus, drafts, emptyFormValues, formValues, params } from "./fixtures";
+import {
+  FIGURE_URL,
+  SUBJECTS,
+  aiStatus,
+  drafts,
+  emptyFormValues,
+  figureDraft,
+  formValues,
+  params,
+} from "./fixtures";
 
 const first = drafts[0]!;
 
@@ -108,6 +119,21 @@ describe("aturan Buat soal dengan AI", () => {
       question_count: 10,
     });
     expect(requestSummary(params)).toBe("Matematika · Kelas 8 · Sedang · 3 soal · 4 opsi");
+  });
+
+  it("gambar soal mati sebagai bawaan dan ikut body hanya bila dicentang", () => {
+    expect(initialFormValues(aiStatus).includeFigures).toBe(false);
+    expect(toGenerateParams(formValues).include_figures).toBe(false);
+    expect(toGenerateParams({ ...formValues, includeFigures: true }).include_figures).toBe(true);
+    // Ubah topik dan Coba lagi membuka form dengan pilihan yang sama.
+    expect(formValuesFromParams({ ...params, include_figures: true }).includeFigures).toBe(true);
+    expect(formValuesFromParams(params).includeFigures).toBe(false);
+  });
+
+  it("Hapus gambar hanya membuang gambar, bukan soalnya", () => {
+    const bare = withoutImage(figureDraft);
+    expect(bare).toEqual({ body: figureDraft.body, options: figureDraft.options });
+    expect(validateDraft(bare)).toEqual({});
   });
 
   it("membedakan pesan waktu habis, format salah, dan gagal umum", () => {
@@ -195,6 +221,40 @@ describe("AiGenerateForm", () => {
     await userEvent.click(screen.getByRole("radio", { name: "Sulit" }));
     await userEvent.click(screen.getByRole("button", { name: "Buat soal" }));
     expect(onSubmit).toHaveBeenCalledWith({ ...formValues, difficulty: "hard" });
+  });
+
+  it("pilihan gambar hanya tampil bila sekolah mengizinkan, belum dicentang, dengan catatannya", async () => {
+    const onSubmit = vi.fn();
+    const { unmount } = render(
+      <AiGenerateForm {...base} initial={formValues} onSubmit={onSubmit} />,
+    );
+    expect(screen.queryByRole("checkbox", { name: "Sertakan gambar bila perlu" })).toBeNull();
+    unmount();
+
+    render(<AiGenerateForm {...base} figuresAvailable initial={formValues} onSubmit={onSubmit} />);
+    const option = screen.getByRole("checkbox", { name: "Sertakan gambar bila perlu" });
+    expect(option).not.toBeChecked();
+    expect(option).toHaveAccessibleDescription(
+      "Gambar hanya dibuat untuk soal yang memang membutuhkannya, dan hanya pada soal, bukan pada pilihan jawaban.",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Buat soal" }));
+    expect(onSubmit).toHaveBeenLastCalledWith({ ...formValues, includeFigures: false });
+    await userEvent.click(option);
+    await userEvent.click(screen.getByRole("button", { name: "Buat soal" }));
+    expect(onSubmit).toHaveBeenLastCalledWith({ ...formValues, includeFigures: true });
+  });
+
+  it("isian lama yang meminta gambar tidak dikirim setelah sekolah mematikannya", async () => {
+    const onSubmit = vi.fn();
+    render(
+      <AiGenerateForm
+        {...base}
+        initial={{ ...formValues, includeFigures: true }}
+        onSubmit={onSubmit}
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Buat soal" }));
+    expect(onSubmit).toHaveBeenCalledWith({ ...formValues, includeFigures: false });
   });
 
   it("menampilkan batas sekolah di keterangan Jumlah soal", () => {
@@ -312,6 +372,7 @@ describe("RelevanceDialog", () => {
         suggestions={["SPLDV metode substitusi"]}
         onContinue={onContinue}
         onEditTopic={onEditTopic}
+        onPickSuggestion={() => undefined}
       />,
     );
     const dialog = screen.getByRole("alertdialog", { name: "Periksa topik dulu" });
@@ -324,6 +385,32 @@ describe("RelevanceDialog", () => {
     expect(onContinue).toHaveBeenCalledOnce();
     await userEvent.keyboard("{Escape}");
     expect(onEditTopic).toHaveBeenCalledOnce();
+  });
+
+  it("saran topik bisa dipilih, dan nonaktif selama pilihan lain diproses", async () => {
+    const onPickSuggestion = vi.fn();
+    const props = {
+      open: true,
+      subject: "Matematika",
+      grade: 8,
+      reason: "Metode grafik biasanya dibahas di kelas 9.",
+      topic: params.topic,
+      suggestions: ["SPLDV metode substitusi", "SPLDV metode eliminasi"],
+      onContinue: () => undefined,
+      onEditTopic: () => undefined,
+      onPickSuggestion,
+    };
+    const view = render(<RelevanceDialog {...props} />);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Pakai saran: SPLDV metode eliminasi" }),
+    );
+    expect(onPickSuggestion).toHaveBeenCalledExactlyOnceWith("SPLDV metode eliminasi");
+
+    view.rerender(<RelevanceDialog {...props} processing="edit" />);
+    expect(
+      screen.getByRole("button", { name: "Pakai saran: SPLDV metode substitusi" }),
+    ).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Tetap buat soal" })).toBeDisabled();
   });
 });
 
@@ -390,6 +477,65 @@ describe("ReviewDraftCard", () => {
       false,
       false,
     ]);
+  });
+});
+
+describe("ReviewDraftCard bergambar", () => {
+  const handlers = () => ({
+    onToggleAccept: vi.fn(),
+    onEdit: vi.fn(),
+    onCancelEdit: vi.fn(),
+    onApply: vi.fn(),
+    onDiscard: vi.fn(),
+    onRestore: vi.fn(),
+    onRemoveImage: vi.fn(),
+  });
+
+  it("menampilkan gambar soal, peringatannya, dan Hapus gambar; opsi tetap teks", async () => {
+    const h = handlers();
+    const { container } = render(
+      <ReviewDraftCard number={3} draft={figureDraft} decision="undecided" {...h} />,
+    );
+    const image = screen.getByRole("img", { name: "Gambar draf 3" });
+    expect(image).toHaveAttribute("src", FIGURE_URL);
+    expect(container.querySelectorAll("img")).toHaveLength(1);
+    expect(container.querySelector("svg image, object, embed, iframe")).toBeNull();
+    expect(
+      screen.getByText("Periksa gambarnya: ukuran, sudut, dan label bisa keliru."),
+    ).toBeInTheDocument();
+    const list = screen.getByRole("list", { name: "Pilihan jawaban draf 3" });
+    expect(within(list).queryByRole("img")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Hapus gambar" }));
+    expect(h.onRemoveImage).toHaveBeenCalledOnce();
+    expect(h.onDiscard).not.toHaveBeenCalled();
+  });
+
+  it("tanpa gambar tidak ada peringatan maupun tombol Hapus gambar", () => {
+    render(
+      <ReviewDraftCard
+        number={1}
+        draft={withoutImage(figureDraft)}
+        decision="undecided"
+        {...handlers()}
+      />,
+    );
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(screen.queryByText(/Periksa gambarnya/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Hapus gambar" })).toBeNull();
+  });
+
+  it("mode Ubah mempertahankan gambar pada draf yang dipakai", async () => {
+    const h = handlers();
+    render(<ReviewDraftCard number={1} draft={figureDraft} decision="undecided" editing {...h} />);
+    expect(screen.getByRole("img", { name: "Gambar draf 1" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Hapus gambar" })).toBeNull();
+    const body = screen.getByLabelText("Teks soal");
+    await userEvent.clear(body);
+    await userEvent.type(body, "Teks baru");
+    await userEvent.click(screen.getByRole("button", { name: "Pakai perubahan" }));
+    expect(h.onApply).toHaveBeenCalledWith(
+      expect.objectContaining({ body: "Teks baru", image_key: figureDraft.image_key }),
+    );
   });
 });
 

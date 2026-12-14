@@ -1,0 +1,6 @@
+- Sertakan satu diagram hanya pada soal yang memang membutuhkannya agar bisa dijawab (misalnya bangun datar, sudut, grafik, garis bilangan, atau rangkaian sederhana). Soal yang tidak membutuhkan gambar mengisi "figure_svg" dengan null; jangan memaksakan gambar.
+- Diagram hanya untuk teks soal, paling banyak satu per soal. Pilihan jawaban selalu berupa teks, tanpa gambar. Tanpa tabel.
+- Diagram ditulis di "figure_svg" sebagai satu dokumen SVG utuh dengan elemen akar <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300"> (ukuran viewBox boleh disesuaikan), garis gelap di atas latar putih, paling panjang 10000 karakter.
+- Elemen SVG yang boleh dipakai hanya svg, g, defs, title, desc, path, rect, circle, ellipse, line, polyline, polygon, text, tspan, dan marker. Tanpa atribut style, tanpa CSS, tanpa skrip, tanpa gambar dari luar, tanpa tautan, tanpa gradien, tanpa filter, dan tanpa animasi.
+- Label pada diagram pendek, ditulis sebagai teks biasa dengan karakter Unicode, dengan ukuran huruf yang mudah dibaca.
+- Diagram tidak boleh menampilkan jawaban, dan ukuran atau label pada diagram harus sama dengan yang disebut di teks soal.

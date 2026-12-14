@@ -8,6 +8,7 @@ export const notConfigured: AiConfigResponse = {
   key_readable: false,
   daily_limit: 5,
   max_questions_per_request: 30,
+  figures_enabled: false,
   enabled: false,
 };
 
@@ -24,6 +25,7 @@ export const activeConfig: AiConfigResponse = {
   effective_price_output_per_mtok: 10,
   daily_limit: 5,
   max_questions_per_request: 30,
+  figures_enabled: false,
   enabled: true,
   verified_at: "2026-11-28T02:14:00Z",
   consented_at: "2026-11-28T02:15:00Z",

@@ -4,6 +4,7 @@
 
 pub mod config;
 pub mod db;
+pub mod figure_raster;
 pub mod image_processor;
 pub mod image_store;
 pub mod image_url_signer;

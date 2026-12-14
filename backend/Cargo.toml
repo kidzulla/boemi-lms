@@ -3,7 +3,7 @@ resolver = "3"
 members = ["api", "domain", "infra", "worker", "tests/support"]
 
 [workspace.package]
-version = "2.0.4"
+version = "2.1.0"
 edition = "2024"
 rust-version = "1.91"
 license = "LicenseRef-Proprietary"
@@ -38,6 +38,11 @@ moka = { version = "0.12", features = ["future"] }
 rand = "0.9"
 # Cek versi baru (ADR-09): rustls + ring + webpki-roots, tanpa OpenSSL/CA sistem.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+# Diagram draf AI (S20, ADR-26): raster SVG di server, Rust murni. Hanya fitur
+# `text`; font sistem, memmap, dan gambar raster di dalam SVG tidak dikompilasi.
+resvg = { version = "0.51", default-features = false, features = ["text"] }
+# Pemeriksaan daftar izin SVG di domain (S20); parser XML hanya-baca tanpa I/O.
+roxmltree = "0.21"
 rpassword = "7"
 # Rekap nilai guru sebagai .xlsx (ADR-18). Hanya menulis; tanpa fitur tambahan.
 rust_xlsxwriter = "0.103"

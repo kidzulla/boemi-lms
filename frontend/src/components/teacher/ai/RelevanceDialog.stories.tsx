@@ -15,6 +15,7 @@ const meta = {
     suggestions: ["SPLDV metode substitusi", "SPLDV metode eliminasi"],
     onContinue: () => undefined,
     onEditTopic: () => undefined,
+    onPickSuggestion: () => undefined,
   },
 } satisfies Meta<typeof RelevanceDialog>;
 

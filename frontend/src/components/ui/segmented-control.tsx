@@ -6,6 +6,8 @@ import { cn } from "@/lib/utils";
 export interface SegmentedOption<V extends string = string> {
   value: V;
   label: string;
+  /** Pilihan yang sedang tidak tersedia (mis. PDF untuk aksara tertentu, S21). */
+  disabled?: boolean;
 }
 
 export interface SegmentedControlProps<V extends string = string> {
@@ -22,7 +24,7 @@ export interface SegmentedControlProps<V extends string = string> {
  * Pilihan tunggal dari beberapa nilai pendek (tingkat kesulitan, S19):
  * radiogroup dengan panah kiri/kanan; pilihan aktif diberi warna dan ikon
  * centang, jadi tidak bergantung pada warna saja. State: default, fokus
- * keyboard, disabled.
+ * keyboard, disabled, satu pilihan disabled.
  */
 export function SegmentedControl<V extends string = string>({
   label,
@@ -43,9 +45,10 @@ export function SegmentedControl<V extends string = string>({
           : 0;
     if (step === 0) return;
     event.preventDefault();
-    const index = options.findIndex((option) => option.value === value);
-    const next = options[(index + step + options.length) % options.length];
-    if (!next) return;
+    const enabled = options.filter((option) => !option.disabled);
+    const index = enabled.findIndex((option) => option.value === value);
+    const next = enabled[(index + step + enabled.length) % enabled.length];
+    if (!next || next.value === value) return;
     onChange(next.value);
     group.current?.querySelector<HTMLButtonElement>(`[data-value="${next.value}"]`)?.focus();
   };
@@ -68,7 +71,7 @@ export function SegmentedControl<V extends string = string>({
             aria-checked={checked}
             data-value={option.value}
             tabIndex={checked ? 0 : -1}
-            disabled={disabled}
+            disabled={disabled || option.disabled}
             onClick={() => onChange(option.value)}
             className={cn(
               "inline-flex h-10 items-center justify-center gap-1 rounded-md border px-3 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",

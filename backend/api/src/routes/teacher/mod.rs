@@ -5,6 +5,7 @@
 
 pub mod ai;
 pub mod ai_generations;
+pub mod letterhead;
 pub mod questions;
 pub mod reports;
 pub mod rooms;
@@ -25,6 +26,7 @@ pub fn router() -> Router<AppState> {
         .merge(reports::router())
         .merge(ai::router())
         .merge(ai_generations::router())
+        .merge(letterhead::router())
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]

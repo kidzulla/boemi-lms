@@ -1159,6 +1159,25 @@ pub struct FakeProvider {
 
 pub const FAKE_MODELS: [&str; 2] = ["tiruan-cepat", "tiruan-pintar"];
 
+/// The diagram of fake question `number` (S20): a right triangle whose label
+/// carries the number, so every picture is a different file. The marker
+/// words give the two kinds of diagram the server must refuse.
+fn fake_figure(topic: &str, number: usize) -> String {
+    if topic.contains("diagram cacat") {
+        return r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300"><polygon points="60,240"#
+            .to_owned();
+    }
+    let script = if topic.contains("diagram skrip") {
+        "<script>alert(1)</script>"
+    } else {
+        ""
+    };
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300">{script}<g fill="none" stroke="#1f2937" stroke-width="3"><polygon points="60,240 340,240 60,60"/><rect x="60" y="220" width="20" height="20"/></g><text x="200" y="272" font-size="20" text-anchor="middle">{base} cm</text><text x="30" y="155" font-size="20" text-anchor="middle">4 cm</text><text x="215" y="135" font-size="20">Soal {number}</text></svg>"##,
+        base = number + 3,
+    )
+}
+
 impl FakeProvider {
     /// Mode markers in the model name: `tanpa-terstruktur` (structured output
     /// "refused", the ladder ends on the prompt rung) and `tidak-didukung`
@@ -1214,6 +1233,9 @@ impl AiProvider for FakeProvider {
     /// Canned answers chosen by marker words in the topic, so a browser test
     /// reaches every screen: `tidak relevan`, `sebagian` (relevance verdict),
     /// `lambat` (slow), `gagal` (provider refuses), `rusak` (not JSON).
+    /// When the schema asks for figures (S20) every odd-numbered question
+    /// carries a diagram; `diagram cacat` makes those diagrams broken XML and
+    /// `diagram skrip` puts a script in them.
     async fn generate(
         &self,
         request: &GenerateRequest<'_>,
@@ -1292,22 +1314,33 @@ impl AiProvider for FakeProvider {
         // Numbers continue across calls, so the batches of one request never
         // repeat a question.
         let first = FAKE_QUESTION_NUMBER.fetch_add(question_count, Ordering::Relaxed);
+        let with_figures = request
+            .schema
+            .pointer("/properties/questions/items/properties/figure_svg")
+            .is_some();
+        let mut figures = 0usize;
         let questions: Vec<Value> = (first..first + question_count)
             .map(|number| {
                 let options: Vec<String> = (1..=option_count)
                     .map(|option| format!("Pilihan {option} untuk soal {number}"))
                     .collect();
-                json!({
+                let mut question = json!({
                     "text": format!("Soal contoh nomor {number} (provider tiruan)."),
                     "options": options,
                     "answer_index": 0,
-                })
+                });
+                if with_figures {
+                    let figure = (number % 2 == 1).then(|| fake_figure(&topic, number));
+                    figures += usize::from(figure.is_some());
+                    question["figure_svg"] = json!(figure);
+                }
+                question
             })
             .collect();
         Ok(GenerateOutput {
             text: json!({ "questions": questions }).to_string(),
             usage: Usage {
-                output_tokens: i64::try_from(question_count * 60).unwrap_or(0),
+                output_tokens: i64::try_from(question_count * 60 + figures * 400).unwrap_or(0),
                 ..usage
             },
             truncated: false,

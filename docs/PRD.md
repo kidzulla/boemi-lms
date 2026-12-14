@@ -300,6 +300,22 @@ Urutan setup awal wajib diikuti: akun siswa butuh kelas, dan pengampu butuh akun
 | FR-72 | (Pasca-MVP, S15) Amnesti untuk siswa yang ujiannya **sudah terkirim karena pelanggaran fokus** membuka kembali ujiannya: siswa masuk lagi lewat Room ID atau link dan melanjutkan dengan jawaban tersimpan dan sisa waktunya. Waktu tidak ditambah. Hanya bisa selama room masih Aktif dan waktu siswa itu belum habis; ujian yang dikirim siswa sendiri, terkirim karena waktu habis, atau karena room ditutup tidak bisa dibuka kembali. |
 | FR-73 | (Pasca-MVP, S15) Amnesti tidak menghapus riwayat: tab Progres, rekap, dan unduhan `.xlsx` menampilkan **total** pelanggaran sepanjang ujian dan **jumlah amnesti** tiap siswa (kolom baru Amnesti di `.xlsx`). |
 
+### 7.6A Ekspor soal ke kertas (guru, pasca-MVP, S21)
+
+Banyak sekolah belum punya perangkat atau jaringan yang cukup untuk ujian daring, jadi ujian di kertas tetap menjadi pilihan utama. Guru yang sudah menulis soal di room (sendiri atau dengan bantuan AI) bisa mengunduhnya sebagai naskah siap cetak. Nomor FR-75 s.d. FR-106 dipakai PRD asisten AI, jadi bagian ini mulai dari FR-107.
+
+| ID | Kebutuhan |
+| --- | --- |
+| FR-107 | Guru pemilik room bisa mengekspor **semua soal yang tersimpan di room** menjadi naskah siap cetak, baik soal yang ditulis sendiri maupun soal dari AI yang sudah diterima dan disimpan. Draf AI yang belum disimpan tidak ikut. Tersedia di semua status room (Draf, Aktif, Ditutup). Pengawas dan guru dalam mode pengawas tidak bisa mengekspor. |
+| FR-108 | Pilihan format: **PDF** (siap cetak) atau **Word `.docx`** (bisa disunting dulu di Word, WPS, LibreOffice, atau Google Docs). Ukuran kertas A4. Pilihan tata letak: **1 kolom** (bawaan) atau **2 kolom** (hemat kertas). |
+| FR-109 | Isi naskah: kop sekolah (logo, nama, alamat, telepon, NPSN dari Profil Sekolah; yang kosong tidak ditampilkan), judul room, Mata Pelajaran (mapel room, yaitu mapel yang diampu guru), nama guru, jumlah soal, waktu, baris "Hari, tanggal" kosong, kotak identitas siswa berisi **Nama** dan **Kelas** yang dikosongkan untuk ditulis tangan, satu kalimat petunjuk tetap, lalu soal bernomor dengan opsi berhuruf A sampai E. Kelas sasaran room tidak dicetak. Pembukaan room tidak dicetak. |
+| FR-110 | Urutan soal dan opsi mengikuti urutan yang disusun guru; pengaturan acak soal dan acak opsi tidak berlaku di kertas. Gambar soal dan gambar opsi ikut dicetak. Satu soal (teks, gambar, dan opsinya) tidak terpotong ke halaman atau kolom berikutnya. Opsi pendek disusun mendatar, opsi panjang atau bergambar disusun ke bawah. Setiap halaman punya catatan kaki berisi judul room, mapel, dan "Halaman X dari Y". |
+| FR-111 | **Kunci jawaban** bisa disertakan (bawaan: ikut) atau tidak. Kunci dicetak di halaman terakhir yang terpisah, bertanda "DOKUMEN GURU", berisi tabel nomor dan huruf kunci serta pedoman penilaian (nilai = jumlah benar ÷ jumlah soal × 100, sama dengan penilaian otomatis). Soal Draf yang belum punya kunci ditulis dengan tanda strip. |
+| FR-112 | Room tanpa soal: tombol Ekspor soal nonaktif dengan alasannya. Bila editor soal masih punya perubahan yang belum tersimpan, perubahan disimpan dulu sebelum dialog ekspor terbuka. Bila gambar gagal dimuat atau file gagal dibuat, guru mendapat pesan gagal dan bisa mencoba lagi; tidak ada file setengah jadi. |
+| FR-113 | PDF memakai huruf yang ditanam di file supaya tampil sama di semua perangkat. Huruf itu mencakup Latin, Yunani, Kiril, dan simbol matematika umum. Bila soal memuat aksara di luar itu (misalnya Arab, Jawa, Han, atau emoji), pilihan PDF dinonaktifkan dengan menyebut nomor soalnya, dan guru diarahkan memakai Word `.docx`. |
+
+Di luar cakupan S21: paket soal berbeda (A/B) dengan urutan diacak, lembar jawaban terpisah, ukuran kertas selain A4, ekspor rumus LaTeX (menunggu S17), dan impor soal dari file.
+
 ### 7.7 Super admin
 
 | ID | Kebutuhan |

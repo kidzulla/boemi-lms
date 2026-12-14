@@ -9,19 +9,19 @@ use serde::{Deserialize, Serialize};
 use time::{Date, Duration, OffsetDateTime, Time, UtcOffset};
 use utoipa::ToSchema;
 
-use super::{ConnectionFailure, curriculum};
+use super::{ConnectionFailure, curriculum, figure};
 use crate::{
     error::{DomainError, FieldError},
     rooms::question::{BODY_MAX_CHARS, OPTION_BODY_MAX_CHARS},
 };
 
 /// Version of the generate template + `soal-pg` schema, stored per request.
-pub const PROMPT_VERSION: &str = "soal-pg-v2";
+pub const PROMPT_VERSION: &str = "soal-pg-v3";
 /// Version of the relevance template + schema.
 pub const RELEVANCE_VERSION: &str = "relevansi-v1";
 
 pub const QUESTION_COUNT_MIN: i64 = 1;
-/// Highest limit a school can choose; also `maxItems` of `soal-pg-v2`.
+/// Highest limit a school can choose; also `maxItems` of `soal-pg-v3`.
 pub const QUESTION_COUNT_MAX: i64 = 50;
 /// FR-89: questions per request when the super admin has not chosen.
 pub const QUESTION_LIMIT_DEFAULT: i16 = 30;
@@ -69,6 +69,8 @@ pub const TRANSIENT_RETRIES: u32 = 2;
 pub const SCHEMA_RETRIES: u32 = 1;
 
 pub const GRADE_MESSAGE: &str = "Pilih kelas.";
+/// A request asks for diagrams while the super admin has not allowed them (K10).
+pub const FIGURES_DISABLED_MESSAGE: &str = "Gambar soal belum diizinkan admin sekolah.";
 pub const SUBJECT_MESSAGE: &str = "Pilih mata pelajaran.";
 pub const TOPIC_TOO_SHORT_MESSAGE: &str = "Isi bab atau subbab minimal 5 karakter.";
 pub const TOPIC_TOO_LONG_MESSAGE: &str = "Bab atau subbab maksimal 500 karakter.";
@@ -140,6 +142,11 @@ pub struct GenerateParams {
     /// tidak melebihi sisa kapasitas room.
     #[schema(example = 10)]
     pub question_count: i16,
+    /// "Sertakan gambar bila perlu" (S20): AI boleh melampirkan satu diagram
+    /// pada soal yang membutuhkannya. Hanya diterima bila `figures_available`
+    /// di `ai-status`. Tidak dikirim = `false`.
+    #[serde(default)]
+    pub include_figures: bool,
 }
 
 /// The school's limit of questions per request: whole number 1–50.
@@ -151,13 +158,18 @@ pub fn validate_question_limit(value: i64) -> Result<i16, FieldError> {
 }
 
 /// Validates and normalises a request. `capacity_left` is how many questions
-/// still fit in the room, `question_limit` the school's limit per request.
+/// still fit in the room, `question_limit` the school's limit per request,
+/// and `figures_enabled` the super admin's switch for diagrams (K10).
 pub fn validate_params(
     mut params: GenerateParams,
     capacity_left: i64,
     question_limit: i16,
+    figures_enabled: bool,
 ) -> Result<GenerateParams, DomainError> {
     let mut fields = Vec::new();
+    if params.include_figures && !figures_enabled {
+        fields.push(FieldError::new("include_figures", FIGURES_DISABLED_MESSAGE));
+    }
     if !curriculum::SMP_GRADES.contains(&params.grade) {
         fields.push(FieldError::new("grade", GRADE_MESSAGE));
     }
@@ -385,6 +397,9 @@ pub struct AiQuestion {
     pub text: String,
     pub options: Vec<String>,
     pub answer_index: i64,
+    /// The diagram of this question as SVG text, or none (S20).
+    #[serde(default)]
+    pub figure_svg: Option<String>,
 }
 
 /// The provider's whole answer to the generate prompt.
@@ -407,6 +422,15 @@ pub struct Draft {
     pub body: String,
     /// Tepat satu `is_correct`.
     pub options: Vec<DraftOption>,
+    /// Kunci gambar soal hasil raster server (S20); tidak ada = tanpa gambar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_key: Option<String>,
+    /// The diagram as the model wrote it, already through
+    /// [`figure::check_svg`] and waiting to be rasterized. Never serialized:
+    /// the SVG is neither stored nor sent to a browser (ADR-26).
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub figure_svg: Option<String>,
 }
 
 /// Why one question of an answer was dropped. The labels are fixed, so they
@@ -431,6 +455,11 @@ pub enum DiscardReason {
     /// options that are not text, or an `answer_index` that is not a whole
     /// number.
     Malformed,
+    /// A diagram that fails [`figure::check_svg`], or a diagram on a request
+    /// that did not ask for one (S20). The question goes with it (K12).
+    FigureInvalid,
+    /// A diagram that passed the check but could not be rasterized or stored.
+    FigureRenderFailed,
 }
 
 impl DiscardReason {
@@ -444,6 +473,8 @@ impl DiscardReason {
             Self::Latex => "latex",
             Self::DuplicateQuestion => "duplicate_question",
             Self::Malformed => "malformed",
+            Self::FigureInvalid => "figure_invalid",
+            Self::FigureRenderFailed => "figure_render_failed",
         }
     }
 }
@@ -557,8 +588,14 @@ fn normalized(text: &str) -> String {
 }
 
 /// One question as a draft, or the rule it breaks. Hidden characters are
-/// removed rather than dropping the question.
-fn to_draft(question: &AiQuestion, option_count: usize) -> Result<Draft, DiscardReason> {
+/// removed rather than dropping the question. A diagram that is not allowed
+/// takes its question with it: a question that points at a picture nobody
+/// can see is worse than one question fewer (K12).
+fn to_draft(
+    question: &AiQuestion,
+    option_count: usize,
+    include_figures: bool,
+) -> Result<Draft, DiscardReason> {
     let body = without_hidden_chars(question.text.trim());
     let body = body.trim();
     if body.is_empty() {
@@ -600,22 +637,39 @@ fn to_draft(question: &AiQuestion, option_count: usize) -> Result<Draft, Discard
             is_correct: index == answer,
         });
     }
+    // An empty string is how some models write "no diagram".
+    let figure_svg = match question.figure_svg.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(_) if !include_figures => return Err(DiscardReason::FigureInvalid),
+        Some(svg) => {
+            figure::check_svg(svg).map_err(|_| DiscardReason::FigureInvalid)?;
+            Some(svg.to_owned())
+        }
+    };
     Ok(Draft {
         body: body.to_owned(),
         options,
+        image_key: None,
+        figure_svg,
     })
 }
 
 /// Step 5 of `docs/TRD.md` 6.14: surplus questions are cut, every remaining
 /// one is checked on its own, and `answer_index` becomes `is_correct`.
-/// Questions repeated inside the answer count as duplicates.
-pub fn check_drafts(set: &AiQuestionSet, option_count: usize, question_count: usize) -> DraftCheck {
+/// Questions repeated inside the answer count as duplicates. A kept draft may
+/// still carry `figure_svg`: the caller rasterizes it or drops the question.
+pub fn check_drafts(
+    set: &AiQuestionSet,
+    option_count: usize,
+    question_count: usize,
+    include_figures: bool,
+) -> DraftCheck {
     let mut check = DraftCheck::default();
     for question in &set.questions {
         if check.drafts.len() >= question_count {
             break;
         }
-        match to_draft(question, option_count) {
+        match to_draft(question, option_count, include_figures) {
             Ok(draft) => check.merge(
                 DraftCheck {
                     drafts: vec![draft],
@@ -643,6 +697,21 @@ pub fn generate_max_tokens(question_count: u32, option_count: u32) -> u32 {
     GENERATE_BASE_TOKENS
         .saturating_add(question_count.saturating_mul(per_question))
         .min(GENERATE_MAX_TOKENS_CAP)
+}
+
+/// Extra output allowance per question when diagrams are asked for (K15):
+/// an SVG is several times longer than the question it belongs to.
+pub const FIGURE_TOKENS_PER_QUESTION: u32 = 2_500;
+
+/// [`generate_max_tokens`] plus the diagram allowance, under the same ceiling.
+pub fn generate_cap(question_count: u32, option_count: u32, include_figures: bool) -> u32 {
+    let base = generate_max_tokens(question_count, option_count);
+    if include_figures {
+        base.saturating_add(question_count.saturating_mul(FIGURE_TOKENS_PER_QUESTION))
+            .min(GENERATE_MAX_TOKENS_CAP)
+    } else {
+        base
+    }
 }
 
 /// The cap for the next try after an answer stopped at `current`.
@@ -738,6 +807,7 @@ mod tests {
             difficulty: Difficulty::Medium,
             option_count: 4,
             question_count: 10,
+            include_figures: false,
         }
     }
 
@@ -749,7 +819,7 @@ mod tests {
     fn valid_params_pass_and_topic_is_normalised() {
         let mut input = params();
         input.topic = "  Bab 3\n  SPLDV \t eliminasi ".to_owned();
-        let out = validate_params(input, 100, QUESTION_LIMIT_DEFAULT).expect("valid");
+        let out = validate_params(input, 100, QUESTION_LIMIT_DEFAULT, false).expect("valid");
         assert_eq!(out.topic, "Bab 3 SPLDV eliminasi");
     }
 
@@ -763,7 +833,7 @@ mod tests {
             question_count: 31,
             ..params()
         };
-        let err = validate_params(input, 100, QUESTION_LIMIT_DEFAULT).expect_err("invalid");
+        let err = validate_params(input, 100, QUESTION_LIMIT_DEFAULT, false).expect_err("invalid");
         assert_eq!(
             field_names(&err),
             [
@@ -780,9 +850,9 @@ mod tests {
     fn topic_length_is_counted_in_characters() {
         let mut input = params();
         input.topic = "é".repeat(TOPIC_MAX_CHARS);
-        assert!(validate_params(input.clone(), 100, QUESTION_LIMIT_DEFAULT).is_ok());
+        assert!(validate_params(input.clone(), 100, QUESTION_LIMIT_DEFAULT, false).is_ok());
         input.topic.push('é');
-        let err = validate_params(input, 100, QUESTION_LIMIT_DEFAULT).expect_err("too long");
+        let err = validate_params(input, 100, QUESTION_LIMIT_DEFAULT, false).expect_err("too long");
         assert_eq!(err.fields[0].message, TOPIC_TOO_LONG_MESSAGE);
     }
 
@@ -790,18 +860,18 @@ mod tests {
     fn question_count_follows_the_school_limit() {
         let mut input = params();
         input.question_count = 31;
-        let err = validate_params(input.clone(), 100, 30).expect_err("over the default");
+        let err = validate_params(input.clone(), 100, 30, false).expect_err("over the default");
         assert_eq!(err.fields[0].message, "Isi antara 1 dan 30");
-        assert!(validate_params(input.clone(), 100, 50).is_ok());
+        assert!(validate_params(input.clone(), 100, 50, false).is_ok());
         input.question_count = 50;
-        assert!(validate_params(input.clone(), 100, 50).is_ok());
+        assert!(validate_params(input.clone(), 100, 50, false).is_ok());
         input.question_count = 11;
-        let err = validate_params(input.clone(), 100, 10).expect_err("over a lowered limit");
+        let err = validate_params(input.clone(), 100, 10, false).expect_err("over a lowered limit");
         assert_eq!(err.fields[0].field, "question_count");
         assert_eq!(err.fields[0].message, "Isi antara 1 dan 10");
         // A stored limit above the schema ceiling can never widen the request.
         input.question_count = 51;
-        assert!(validate_params(input, 100, i16::MAX).is_err());
+        assert!(validate_params(input, 100, i16::MAX, false).is_err());
     }
 
     #[test]
@@ -819,12 +889,12 @@ mod tests {
     fn question_count_is_capped_by_room_capacity() {
         let mut input = params();
         input.question_count = 6;
-        let err =
-            validate_params(input.clone(), 5, QUESTION_LIMIT_DEFAULT).expect_err("over capacity");
+        let err = validate_params(input.clone(), 5, QUESTION_LIMIT_DEFAULT, false)
+            .expect_err("over capacity");
         assert_eq!(err.fields[0].message, "Isi antara 1 dan 5");
         input.question_count = 5;
-        assert!(validate_params(input.clone(), 5, QUESTION_LIMIT_DEFAULT).is_ok());
-        let err = validate_params(input, 0, QUESTION_LIMIT_DEFAULT).expect_err("full room");
+        assert!(validate_params(input.clone(), 5, QUESTION_LIMIT_DEFAULT, false).is_ok());
+        let err = validate_params(input, 0, QUESTION_LIMIT_DEFAULT, false).expect_err("full room");
         assert_eq!(err.fields[0].message, ROOM_FULL_MESSAGE);
     }
 
@@ -871,6 +941,7 @@ mod tests {
             text: text.to_owned(),
             options: options.iter().map(|o| (*o).to_owned()).collect(),
             answer_index,
+            figure_svg: None,
         }
     }
 
@@ -881,7 +952,7 @@ mod tests {
     #[test]
     fn answer_index_becomes_exactly_one_correct_option() {
         let input = set(vec![question(" 2 + 2 = … ", &["3", " 4 ", "5", "6"], 1)]);
-        let out = check_drafts(&input, 4, 1);
+        let out = check_drafts(&input, 4, 1, false);
         assert_eq!(out.discarded, 0);
         assert_eq!(out.drafts[0].body, "2 + 2 = …");
         let flags: Vec<bool> = out.drafts[0].options.iter().map(|o| o.is_correct).collect();
@@ -908,7 +979,7 @@ mod tests {
             question("Pecahan", &["\\frac{1}{2}", "b", "c", "d"], 0),
             question("Soal baik", &["e", "f", "g", "h"], 1),
         ]);
-        let out = check_drafts(&input, 4, 30);
+        let out = check_drafts(&input, 4, 30, false);
         assert_eq!(out.drafts.len(), 1);
         assert_eq!(out.drafts[0].body, "Soal baik");
         assert_eq!(out.discarded, 12);
@@ -932,7 +1003,7 @@ mod tests {
             question("Karakter\u{0} nol", &["a", "b", "c", "d"], 0),
             question("Arah teks", &["a\u{202E}", "b", "c", "d"], 0),
         ]);
-        let out = check_drafts(&input, 4, 30);
+        let out = check_drafts(&input, 4, 30, false);
         assert_eq!(out.discarded, 0);
         assert_eq!(out.drafts[0].body, "Karakter nol");
         assert_eq!(out.drafts[1].options[0].body, "a");
@@ -947,6 +1018,7 @@ mod tests {
             ]),
             3,
             2,
+            false,
         );
         let more = check_drafts(
             &set(vec![
@@ -956,6 +1028,7 @@ mod tests {
             ]),
             3,
             3,
+            false,
         );
         all.merge(more, 3);
         let bodies: Vec<&str> = all.drafts.iter().map(|d| d.body.as_str()).collect();
@@ -975,7 +1048,7 @@ mod tests {
             question("Dua", &["a", "b", "c"], 0),
             question("   ", &["a", "b", "c"], 0),
         ]);
-        let out = check_drafts(&input, 3, 2);
+        let out = check_drafts(&input, 3, 2, false);
         assert_eq!(out.drafts.len(), 2);
         assert_eq!(out.discarded, 0);
     }
@@ -1206,5 +1279,125 @@ mod tests {
     fn drafts_expire_a_day_after_finishing() {
         let finished = datetime!(2026-11-28 03:00 UTC);
         assert_eq!(drafts_expire_at(finished), datetime!(2026-11-29 03:00 UTC));
+    }
+
+    const SQUARE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="10" y="10" width="80" height="80" fill="none" stroke="black"/></svg>"#;
+
+    fn with_figure(text: &str, svg: &str) -> AiQuestion {
+        AiQuestion {
+            figure_svg: Some(svg.to_owned()),
+            ..question(text, &["a", "b", "c"], 0)
+        }
+    }
+
+    #[test]
+    fn a_request_for_figures_needs_the_admin_switch() {
+        let input = GenerateParams {
+            include_figures: true,
+            ..params()
+        };
+        let err = validate_params(input.clone(), 100, QUESTION_LIMIT_DEFAULT, false)
+            .expect_err("switch is off");
+        assert_eq!(field_names(&err), ["include_figures"]);
+        let out = validate_params(input, 100, QUESTION_LIMIT_DEFAULT, true).expect("switch is on");
+        assert!(out.include_figures);
+        // Without the choice the switch does not matter.
+        assert!(validate_params(params(), 100, QUESTION_LIMIT_DEFAULT, true).is_ok());
+    }
+
+    #[test]
+    fn stored_params_without_the_figure_choice_still_parse() {
+        let old = serde_json::json!({
+            "level": "smp", "grade": 8, "subject": "Matematika",
+            "topic": "Sistem persamaan linear dua variabel",
+            "difficulty": "medium", "option_count": 4, "question_count": 10
+        });
+        let parsed: GenerateParams = serde_json::from_value(old).expect("old row");
+        assert_eq!(parsed, params());
+    }
+
+    #[test]
+    fn a_checked_figure_stays_on_the_draft_until_it_is_rasterized() {
+        let input = set(vec![
+            with_figure("Berapa luas persegi pada gambar?", SQUARE),
+            question("Hasil 2 + 3?", &["4", "5", "6"], 1),
+            // Models write "no figure" as null or as an empty string.
+            with_figure("Planet terbesar?", "  "),
+        ]);
+        let out = check_drafts(&input, 3, 3, true);
+        assert_eq!(out.discarded, 0);
+        assert_eq!(out.drafts[0].figure_svg.as_deref(), Some(SQUARE));
+        assert_eq!(out.drafts[0].image_key, None);
+        assert_eq!(out.drafts[1].figure_svg, None);
+        assert_eq!(out.drafts[2].figure_svg, None);
+    }
+
+    #[test]
+    fn a_question_with_a_refused_figure_is_discarded() {
+        let script = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><script>alert(1)</script></svg>"#;
+        let input = set(vec![
+            with_figure("Berapa besar sudut pada gambar?", script),
+            with_figure("Berapa panjang sisi miring?", "bukan svg"),
+            question("Hasil 2 + 3?", &["4", "5", "6"], 1),
+        ]);
+        let out = check_drafts(&input, 3, 3, true);
+        assert_eq!(out.drafts.len(), 1);
+        assert_eq!(out.drafts[0].body, "Hasil 2 + 3?");
+        assert_eq!(out.discarded, 2);
+        assert_eq!(out.reason_counts(), vec![("figure_invalid", 2)]);
+    }
+
+    #[test]
+    fn a_figure_nobody_asked_for_discards_its_question() {
+        let input = set(vec![
+            with_figure("Berapa luas persegi pada gambar?", SQUARE),
+            question("Hasil 2 + 3?", &["4", "5", "6"], 1),
+        ]);
+        let out = check_drafts(&input, 3, 2, false);
+        assert_eq!(out.drafts.len(), 1);
+        assert_eq!(out.reasons, vec![DiscardReason::FigureInvalid]);
+    }
+
+    #[test]
+    fn the_svg_is_never_serialized_with_a_draft() {
+        let draft = Draft {
+            body: "Berapa luas persegi pada gambar?".to_owned(),
+            options: vec![DraftOption {
+                body: "64".to_owned(),
+                is_correct: true,
+            }],
+            image_key: Some("questions/abc/full.webp".to_owned()),
+            figure_svg: Some(SQUARE.to_owned()),
+        };
+        let stored = serde_json::to_value(&draft).expect("json");
+        assert_eq!(stored["image_key"], "questions/abc/full.webp");
+        assert!(stored.get("figure_svg").is_none());
+        assert!(!stored.to_string().contains("svg"));
+        // A draft without a picture is stored exactly as before S20.
+        let plain = serde_json::to_value(Draft {
+            image_key: None,
+            figure_svg: None,
+            ..draft
+        })
+        .expect("json");
+        assert_eq!(
+            plain,
+            serde_json::json!({
+                "body": "Berapa luas persegi pada gambar?",
+                "options": [{ "body": "64", "is_correct": true }]
+            })
+        );
+        let read: Draft = serde_json::from_value(plain).expect("old drafts parse");
+        assert_eq!(read.image_key, None);
+    }
+
+    #[test]
+    fn figures_raise_the_token_cap_under_the_same_ceiling() {
+        assert_eq!(generate_cap(5, 4, false), generate_max_tokens(5, 4));
+        assert_eq!(
+            generate_cap(5, 4, true),
+            generate_max_tokens(5, 4) + 5 * FIGURE_TOKENS_PER_QUESTION
+        );
+        assert_eq!(generate_cap(u32::MAX, 5, true), GENERATE_MAX_TOKENS_CAP);
     }
 }

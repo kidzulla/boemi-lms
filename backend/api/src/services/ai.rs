@@ -108,6 +108,7 @@ fn to_response(state: &AppState, row: Option<AiConfigRow>) -> Result<AiConfigRes
             max_questions_per_request: generation::QUESTION_LIMIT_DEFAULT,
             monthly_token_limit: None,
             enabled: false,
+            figures_enabled: false,
             verified_at: None,
             consented_at: None,
             consented_by_name: None,
@@ -134,6 +135,7 @@ fn to_response(state: &AppState, row: Option<AiConfigRow>) -> Result<AiConfigRes
         max_questions_per_request: row.max_questions_per_request,
         monthly_token_limit: row.monthly_token_limit,
         enabled: row.enabled,
+        figures_enabled: row.figures_enabled,
         verified_at: Some(row.verified_at),
         consented_at: Some(row.consented_at),
         consented_by_name: row.consented_by_name,
@@ -355,6 +357,11 @@ pub async fn save(
     let question_limit = submitted_question_limit
         .or_else(|| row.as_ref().map(|r| r.max_questions_per_request))
         .unwrap_or(generation::QUESTION_LIMIT_DEFAULT);
+    // K10: off until the super admin turns it on; not sent = unchanged.
+    let figures_enabled = body
+        .figures_enabled
+        .or_else(|| row.as_ref().map(|r| r.figures_enabled))
+        .unwrap_or(false);
     let provider_changed = row
         .as_ref()
         .is_none_or(|row| row.provider != provider.as_str());
@@ -476,17 +483,23 @@ pub async fn save(
         timestamp,
     )
     .await?;
+    ai_config::set_figures_enabled(&mut *tx, figures_enabled).await?;
 
     // Audit (FR-87): which fields changed and their non-secret values. The
     // key appears only as its masked hint, the endpoint only as its host.
     let mut changed: Vec<&str> = Vec::new();
     match &row {
-        None => changed.extend([
-            "provider",
-            "model",
-            "daily_limit",
-            "max_questions_per_request",
-        ]),
+        None => {
+            changed.extend([
+                "provider",
+                "model",
+                "daily_limit",
+                "max_questions_per_request",
+            ]);
+            if figures_enabled {
+                changed.push("figures_enabled");
+            }
+        }
         Some(old) => {
             if provider_changed {
                 changed.push("provider");
@@ -505,6 +518,9 @@ pub async fn save(
             }
             if old.monthly_token_limit != body.monthly_token_limit {
                 changed.push("monthly_token_limit");
+            }
+            if old.figures_enabled != figures_enabled {
+                changed.push("figures_enabled");
             }
         }
     }
@@ -525,6 +541,7 @@ pub async fn save(
             "max_questions_per_request_before":
                 row.as_ref().map(|r| r.max_questions_per_request),
             "monthly_token_limit": body.monthly_token_limit,
+            "figures_enabled": figures_enabled,
         }),
     )
     .await?;
@@ -748,6 +765,7 @@ pub async fn room_status(
             .map_or(generation::QUESTION_LIMIT_DEFAULT, |r| {
                 r.max_questions_per_request
             }),
+        figures_available: row.as_ref().is_some_and(|r| r.figures_enabled),
         quota_resets_at: generation::next_day_start(today, state.config.report_utc_offset),
         room_capacity_left: capacity.max(0),
         active_generation_id: super::ai_generation::active_generation(state, teacher_id).await?,

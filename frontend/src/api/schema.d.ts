@@ -1268,6 +1268,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/teacher/school-letterhead": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["teacher_school_letterhead"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/uploads/images": {
         parameters: {
             query?: never;
@@ -1348,6 +1364,11 @@ export interface components {
             effective_price_output_per_mtok?: number | null;
             enabled: boolean;
             /**
+             * @description Super admin mengizinkan AI membuat gambar soal (S20, ADR-26); bawaan
+             *     `false`. Guru tetap memilih sendiri di setiap permintaan.
+             */
+            figures_enabled: boolean;
+            /**
              * @description `false` bila key tersimpan tidak bisa dibaca dengan `AI_SECRET_KEY`
              *     server ini (mis. setelah restore ke server lain).
              */
@@ -1393,6 +1414,12 @@ export interface components {
             available: boolean;
             /** Format: int32 */
             daily_limit: number;
+            /**
+             * @description `true` bila super admin mengizinkan gambar soal (S20): form menampilkan
+             *     pilihan "Sertakan gambar bila perlu". `false` = `include_figures`
+             *     ditolak dengan `422`.
+             */
+            figures_available: boolean;
             /**
              * Format: int32
              * @description Paling banyak soal dalam satu permintaan, diatur super admin (1–50).
@@ -1893,6 +1920,8 @@ export interface components {
          */
         Draft: {
             body: string;
+            /** @description Kunci gambar soal hasil raster server (S20); tidak ada = tanpa gambar. */
+            image_key?: string | null;
             /** @description Tepat satu `is_correct`. */
             options: components["schemas"]["DraftOption"][];
         };
@@ -2206,6 +2235,12 @@ export interface components {
              * @example 8
              */
             grade: number;
+            /**
+             * @description "Sertakan gambar bila perlu" (S20): AI boleh melampirkan satu diagram
+             *     pada soal yang membutuhkannya. Hanya diterima bila `figures_available`
+             *     di `ai-status`. Tidak dikirim = `false`.
+             */
+            include_figures?: boolean;
             level: components["schemas"]["Level"];
             /**
              * Format: int32
@@ -2232,6 +2267,27 @@ export interface components {
             topic: string;
         };
         /**
+         * @description Satu draf soal di layar tinjauan. Hanya untuk guru pemilik room: memuat
+         *     kunci jawaban. Menjadi soal hanya lewat `questions/batch`.
+         */
+        GenerationDraft: {
+            body: string;
+            /**
+             * @description Kunci gambar soal (S20): diagram dari AI yang sudah dirasterkan server
+             *     menjadi WebP. Kirim apa adanya ke `questions/batch`, atau hilangkan
+             *     untuk menyimpan soal tanpa gambar. Tidak ada = draf tanpa gambar.
+             */
+            image_key?: string | null;
+            image_thumb_url?: string | null;
+            /**
+             * @description URL bertanda tangan gambar ukuran penuh; berlaku sampai
+             *     `image_urls_expire_at`.
+             */
+            image_url?: string | null;
+            /** @description Tepat satu `is_correct`. */
+            options: components["schemas"]["DraftOption"][];
+        };
+        /**
          * @description Why a request ended without drafts (`error_code` of the polling DTO).
          *     Fixed codes only: the provider's own error text never gets here.
          * @enum {string}
@@ -2254,7 +2310,7 @@ export interface components {
              *     belum disimpan, dan belum kedaluwarsa. Teks dari AI: tampilkan sebagai
              *     teks biasa.
              */
-            drafts: components["schemas"]["Draft"][];
+            drafts: components["schemas"]["GenerationDraft"][];
             /**
              * Format: date-time
              * @description Kapan draf dikosongkan (24 jam setelah selesai, K8); hanya saat `succeeded`.
@@ -2265,6 +2321,12 @@ export interface components {
             finished_at?: string | null;
             /** Format: uuid */
             id: string;
+            /**
+             * Format: date-time
+             * @description Kapan `image_url` pada draf kedaluwarsa (15 menit); hanya ada bila
+             *     ada draf bergambar. Ambil ulang resource ini untuk URL baru.
+             */
+            image_urls_expire_at?: string | null;
             /** @description Parameter yang dikirim guru. */
             params: components["schemas"]["GenerateParams"];
             /**
@@ -3091,6 +3153,11 @@ export interface components {
              */
             daily_limit: number;
             /**
+             * @description Izinkan AI membuat gambar soal (S20). Tidak dikirim = nilai tersimpan
+             *     dipertahankan (bawaan `false`).
+             */
+            figures_enabled?: boolean | null;
+            /**
              * Format: int64
              * @description 1–50. Tidak dikirim = nilai tersimpan dipertahankan (bawaan 30).
              * @example 30
@@ -3100,6 +3167,25 @@ export interface components {
             /** Format: int64 */
             monthly_token_limit?: number | null;
             provider: components["schemas"]["Provider"];
+        };
+        /**
+         * @description Kop sekolah untuk naskah soal hasil ekspor. Field yang belum diisi di
+         *     Profil Sekolah bernilai `null` dan tidak dicetak.
+         */
+        SchoolLetterheadResponse: {
+            /** @example Jl. Raya 12, Cianjur */
+            address?: string | null;
+            /** @description Logo 512 px (WebP) dari `/public/images/{key}`; `null` bila belum ada. */
+            logo_url?: string | null;
+            /**
+             * @description Nama sekolah; string kosong sebelum setup selesai.
+             * @example SMP Nusantara 1
+             */
+            name: string;
+            /** @example 20212345 */
+            npsn?: string | null;
+            /** @example 0263 321456 */
+            phone?: string | null;
         };
         /** @description Profil dan tampilan sekolah seperti tersimpan. */
         SchoolProfileResponse: {
@@ -6934,7 +7020,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description VALIDATION_ERROR: `grade`, `subject`, `topic`, `option_count`, atau `question_count` */
+            /** @description VALIDATION_ERROR: `grade`, `subject`, `topic`, `option_count`, `question_count`, atau `include_figures` (gambar belum diizinkan super admin) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -7962,6 +8048,44 @@ export interface operations {
             };
             /** @description RATE_LIMITED: unduhan rekap lain sedang berjalan */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    teacher_school_letterhead: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Data kop sekolah untuk ekspor soal */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SchoolLetterheadResponse"];
+                };
+            };
+            /** @description UNAUTHENTICATED */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description FORBIDDEN */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

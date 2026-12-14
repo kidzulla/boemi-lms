@@ -36,7 +36,7 @@ describe("AiConfigForm", () => {
     expect(screen.getByLabelText("API key")).toBeDisabled();
     expect(screen.getByRole("button", { name: "Uji koneksi" })).toBeDisabled();
     expect(screen.getByLabelText("Batas buat soal per guru per hari")).toBeDisabled();
-    expect(screen.getByRole("checkbox")).toBeDisabled();
+    for (const box of screen.getAllByRole("checkbox")) expect(box).toBeDisabled();
     expect(saveButton("Simpan dan aktifkan")).toBeDisabled();
     expect(screen.queryByRole("heading", { name: "Hapus konfigurasi" })).not.toBeInTheDocument();
   });
@@ -51,8 +51,9 @@ describe("AiConfigForm", () => {
     setup({ config: activeConfig });
     expect(screen.getByText("sk-…a1b2")).toBeInTheDocument();
     expect(screen.queryByLabelText("API key")).not.toBeInTheDocument();
-    expect(screen.getByRole("checkbox")).toBeChecked();
-    expect(screen.getByRole("checkbox")).toBeDisabled();
+    const consent = screen.getByRole("checkbox", { name: /Saya memahami/ });
+    expect(consent).toBeChecked();
+    expect(consent).toBeDisabled();
     expect(
       screen.getByText(/^Disetujui Operator Sekolah pada .+ untuk penyedia Claude \(Anthropic\)\./),
     ).toBeInTheDocument();
@@ -77,8 +78,53 @@ describe("AiConfigForm", () => {
       daily_limit: 12,
       max_questions_per_request: 30,
       monthly_token_limit: 1500000,
+      figures_enabled: false,
       consent: undefined,
     });
+  });
+
+  it("saves the question-figure switch alone, off by default, and never with a key change", async () => {
+    const { user, onSave, onTest } = setup({ config: activeConfig });
+    const figures = screen.getByRole("checkbox", { name: "Izinkan AI membuat gambar soal" });
+    expect(figures).not.toBeChecked();
+    expect(figures).toHaveAccessibleDescription(
+      "Gambar berupa diagram sederhana, misalnya bangun datar atau grafik. Soal bergambar memakai lebih banyak token. Guru tetap memilih sendiri di setiap permintaan.",
+    );
+    expect(saveButton()).toBeDisabled();
+    await user.click(figures);
+    await user.click(saveButton());
+    expect(onTest).not.toHaveBeenCalled();
+    expect(onSave).toHaveBeenLastCalledWith(
+      expect.objectContaining({ figures_enabled: true, daily_limit: 5, consent: undefined }),
+    );
+
+    // Batal restores the saved value.
+    await user.click(figures);
+    await user.click(screen.getByRole("button", { name: "Batal" }));
+    expect(figures).not.toBeChecked();
+
+    // Replacing the key leaves the switch to the server ("not sent = unchanged").
+    await user.click(screen.getByRole("button", { name: "Ganti API key" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText("API key"), KEY);
+    await user.click(within(dialog).getByRole("button", { name: "Uji dan simpan" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2));
+    expect(onSave.mock.calls[1]![0]).not.toHaveProperty("figures_enabled");
+  });
+
+  it("shows a switch the school already turned on, and keeps it locked before a provider is chosen", () => {
+    const { unmount } = render(
+      <AiConfigForm
+        config={{ ...activeConfig, figures_enabled: true }}
+        onTest={vi.fn()}
+        onSave={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("checkbox", { name: "Izinkan AI membuat gambar soal" })).toBeChecked();
+    unmount();
+    setup();
+    expect(screen.getByRole("checkbox", { name: "Izinkan AI membuat gambar soal" })).toBeDisabled();
   });
 
   it("saves a changed question limit alone and keeps it when the key is replaced", async () => {

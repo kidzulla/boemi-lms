@@ -98,7 +98,7 @@ async fn housekeeping_deletes_expired_sessions_and_prepares_partitions() {
             .unwrap();
     }
 
-    let report = boemi_api::services::housekeeping::run(app.pool(), now)
+    let report = boemi_api::services::housekeeping::run(app.pool(), &app.state().images, now)
         .await
         .unwrap();
     assert!(report.sessions_deleted >= 1, "{report:?}");
@@ -111,7 +111,7 @@ async fn housekeeping_deletes_expired_sessions_and_prepares_partitions() {
     assert_eq!(left, 0);
 
     // Idempotent: the second run creates nothing.
-    let again = boemi_api::services::housekeeping::run(app.pool(), now)
+    let again = boemi_api::services::housekeeping::run(app.pool(), &app.state().images, now)
         .await
         .unwrap();
     assert_eq!(again.partitions_created, 0);

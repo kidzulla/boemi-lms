@@ -2,6 +2,7 @@
 //! `backend/.sqlx` (`make sqlx-prepare`).
 
 pub mod ai_config;
+pub mod ai_generation_images;
 pub mod ai_generations;
 pub mod ai_usage;
 pub mod attempts;

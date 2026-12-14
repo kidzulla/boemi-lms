@@ -4,7 +4,7 @@ info:
   description: Modul kuis & ujian LMS. Self-hosted, satu instalasi = satu sekolah.
   license:
     name: Proprietary
-  version: 2.0.4
+  version: 2.1.0
 servers:
 - url: /api/v1
 paths:
@@ -2593,7 +2593,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
         '422':
-          description: 'VALIDATION_ERROR: `grade`, `subject`, `topic`, `option_count`, atau `question_count`'
+          description: 'VALIDATION_ERROR: `grade`, `subject`, `topic`, `option_count`, `question_count`, atau `include_figures` (gambar belum diizinkan super admin)'
           content:
             application/json:
               schema:
@@ -3422,6 +3422,30 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
+  /teacher/school-letterhead:
+    get:
+      tags:
+      - teacher
+      operationId: teacher_school_letterhead
+      responses:
+        '200':
+          description: Data kop sekolah untuk ekspor soal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SchoolLetterheadResponse'
+        '401':
+          description: UNAUTHENTICATED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '403':
+          description: FORBIDDEN
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
   /uploads/images:
     post:
       tags:
@@ -3511,6 +3535,7 @@ components:
       - daily_limit
       - max_questions_per_request
       - enabled
+      - figures_enabled
       properties:
         api_key_hint:
           type:
@@ -3555,6 +3580,11 @@ components:
           format: double
         enabled:
           type: boolean
+        figures_enabled:
+          type: boolean
+          description: |-
+            Super admin mengizinkan AI membuat gambar soal (S20, ADR-26); bawaan
+            `false`. Guru tetap memilih sendiri di setiap permintaan.
         key_readable:
           type: boolean
           description: |-
@@ -3625,6 +3655,7 @@ components:
       - remaining_today
       - daily_limit
       - max_questions_per_request
+      - figures_available
       - quota_resets_at
       - room_capacity_left
       - subjects
@@ -3641,6 +3672,12 @@ components:
         daily_limit:
           type: integer
           format: int32
+        figures_available:
+          type: boolean
+          description: |-
+            `true` bila super admin mengizinkan gambar soal (S20): form menampilkan
+            pilihan "Sertakan gambar bila perlu". `false` = `include_figures`
+            ditolak dengan `422`.
         max_questions_per_request:
           type: integer
           format: int32
@@ -4392,6 +4429,11 @@ components:
       properties:
         body:
           type: string
+        image_key:
+          type:
+          - string
+          - 'null'
+          description: Kunci gambar soal hasil raster server (S20); tidak ada = tanpa gambar.
         options:
           type: array
           items:
@@ -4883,6 +4925,12 @@ components:
           format: int32
           description: 7, 8, atau 9.
           example: 8
+        include_figures:
+          type: boolean
+          description: |-
+            "Sertakan gambar bila perlu" (S20): AI boleh melampirkan satu diagram
+            pada soal yang membutuhkannya. Hanya diterima bila `figures_available`
+            di `ai-status`. Tidak dikirim = `false`.
         level:
           $ref: '#/components/schemas/Level'
         option_count:
@@ -4905,6 +4953,41 @@ components:
           type: string
           description: Bab atau subbab, 5–500 karakter.
           example: 'Sistem persamaan linear dua variabel: metode substitusi'
+    GenerationDraft:
+      type: object
+      description: |-
+        Satu draf soal di layar tinjauan. Hanya untuk guru pemilik room: memuat
+        kunci jawaban. Menjadi soal hanya lewat `questions/batch`.
+      required:
+      - body
+      - options
+      properties:
+        body:
+          type: string
+        image_key:
+          type:
+          - string
+          - 'null'
+          description: |-
+            Kunci gambar soal (S20): diagram dari AI yang sudah dirasterkan server
+            menjadi WebP. Kirim apa adanya ke `questions/batch`, atau hilangkan
+            untuk menyimpan soal tanpa gambar. Tidak ada = draf tanpa gambar.
+        image_thumb_url:
+          type:
+          - string
+          - 'null'
+        image_url:
+          type:
+          - string
+          - 'null'
+          description: |-
+            URL bertanda tangan gambar ukuran penuh; berlaku sampai
+            `image_urls_expire_at`.
+        options:
+          type: array
+          items:
+            $ref: '#/components/schemas/DraftOption'
+          description: Tepat satu `is_correct`.
     GenerationErrorCode:
       type: string
       description: |-
@@ -4945,7 +5028,7 @@ components:
         drafts:
           type: array
           items:
-            $ref: '#/components/schemas/Draft'
+            $ref: '#/components/schemas/GenerationDraft'
           description: |-
             Draf yang lolos pemeriksaan server; hanya terisi saat `succeeded`,
             belum disimpan, dan belum kedaluwarsa. Teks dari AI: tampilkan sebagai
@@ -4969,6 +5052,14 @@ components:
         id:
           type: string
           format: uuid
+        image_urls_expire_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: |-
+            Kapan `image_url` pada draf kedaluwarsa (15 menit); hanya ada bila
+            ada draf bergambar. Ambil ulang resource ini untuk URL baru.
         params:
           $ref: '#/components/schemas/GenerateParams'
           description: Parameter yang dikirim guru.
@@ -6365,6 +6456,13 @@ components:
           example: 5
           maximum: 50
           minimum: 1
+        figures_enabled:
+          type:
+          - boolean
+          - 'null'
+          description: |-
+            Izinkan AI membuat gambar soal (S20). Tidak dikirim = nilai tersimpan
+            dipertahankan (bawaan `false`).
         max_questions_per_request:
           type:
           - integer
@@ -6383,6 +6481,38 @@ components:
           format: int64
         provider:
           $ref: '#/components/schemas/Provider'
+    SchoolLetterheadResponse:
+      type: object
+      description: |-
+        Kop sekolah untuk naskah soal hasil ekspor. Field yang belum diisi di
+        Profil Sekolah bernilai `null` dan tidak dicetak.
+      required:
+      - name
+      properties:
+        address:
+          type:
+          - string
+          - 'null'
+          example: Jl. Raya 12, Cianjur
+        logo_url:
+          type:
+          - string
+          - 'null'
+          description: Logo 512 px (WebP) dari `/public/images/{key}`; `null` bila belum ada.
+        name:
+          type: string
+          description: Nama sekolah; string kosong sebelum setup selesai.
+          example: SMP Nusantara 1
+        npsn:
+          type:
+          - string
+          - 'null'
+          example: '20212345'
+        phone:
+          type:
+          - string
+          - 'null'
+          example: 0263 321456
     SchoolProfileResponse:
       type: object
       description: Profil dan tampilan sekolah seperti tersimpan.

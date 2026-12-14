@@ -5,7 +5,11 @@ use boemi_domain::ErrorCode;
 use boemi_infra::{ImageStore, repos::school_profile};
 use sha2::{Digest, Sha256};
 
-use crate::{error::ApiError, routes::branding::BrandingResponse, state::AppState};
+use crate::{
+    error::ApiError,
+    routes::{branding::BrandingResponse, teacher::letterhead::SchoolLetterheadResponse},
+    state::AppState,
+};
 
 /// Same placeholder as `--color-primary-600` in `tokens.css` and the column
 /// default in `0001_init.sql`; used only before setup has run.
@@ -56,6 +60,28 @@ pub async fn current(state: &AppState) -> Result<BrandingResponse, ApiError> {
             login_bg_url: None,
             login_welcome_text: None,
             app_version: state.config.app_version.clone(),
+        },
+    })
+}
+
+/// Letterhead for the exported question sheet (S21, `docs/TRD.md` 6.17):
+/// only what is printed on the sheet, never e-mail or headmaster.
+pub async fn letterhead(state: &AppState) -> Result<SchoolLetterheadResponse, ApiError> {
+    let profile = school_profile::find(&state.pool).await?;
+    Ok(match profile {
+        Some(p) => SchoolLetterheadResponse {
+            name: p.name,
+            npsn: p.npsn,
+            address: p.address,
+            phone: p.phone,
+            logo_url: p.logo_key.as_deref().map(image_url),
+        },
+        None => SchoolLetterheadResponse {
+            name: String::new(),
+            npsn: None,
+            address: None,
+            phone: None,
+            logo_url: None,
         },
     })
 }

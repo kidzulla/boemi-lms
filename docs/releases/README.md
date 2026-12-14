@@ -19,7 +19,9 @@ AI_EVAL_API_KEY=… cargo run --bin ai-eval -- \
   --confirm-paid-api > ../docs/releases/vX.Y.Z/ai-eval-summary-anthropic.md
 ```
 
-Set eval `backend/ai-evals/soal-pg-v2.json` berisi 12 kombinasi kelas × mapel × tingkat kesulitan dan 3 isian nakal, masing-masing dijalankan 3 kali. Perkiraan satu putaran: 45 cek relevansi dan 36 generate.
+Set eval `backend/ai-evals/soal-pg-v3.json` berisi 12 kombinasi kelas × mapel × tingkat kesulitan (sama dengan set `soal-pg-v2`, dijalankan tanpa gambar), 7 kasus bergambar (`"kind": "figure"`, S20), dan 3 isian nakal, masing-masing dijalankan 3 kali. Perkiraan satu putaran: 66 cek relevansi dan 57 generate. Kasus bergambar memakai token output beberapa kali lipat kasus teks.
+
+Untuk menilai gambar (S20, `docs/TRD.md` 6.16), tambahkan `--figures ../docs/releases/vX.Y.Z/ai-eval-figures-<adapter>/`: setiap diagram yang lolos pemeriksaan dirasterkan dengan kode yang sama seperti aplikasi dan disimpan sebagai WebP di folder itu, dan berkas sampel menyebut nama berkasnya di `image_key`. Tanpa opsi ini gambar tetap diperiksa dan dihitung, tetapi tidak disimpan. Ringkasan mendapat baris tambahan: bagian soal bergambar yang lolos pemeriksaan dan raster, token per soal bergambar, dan dua baris untuk penilaian guru (gambar sesuai soal dan kunci; label terbaca di layar HP selebar 360 px).
 
 Jangan commit API key. Berkas sampel berisi draf soal dari AI dan boleh di-commit.
 

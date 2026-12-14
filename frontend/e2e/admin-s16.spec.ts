@@ -139,7 +139,7 @@ test("super admin menyambungkan Asisten AI; status guru mengikuti", async ({ pag
   await expect(page.getByText("Centang persetujuan untuk mengaktifkan.")).toBeVisible();
   await expect(save).toBeDisabled();
 
-  await page.getByRole("checkbox").check();
+  await page.getByRole("checkbox", { name: /^Saya memahami/ }).check();
   await save.click();
   // Toast: "Berhasil: Asisten AI aktif".
   await expect(page.getByText(/Asisten AI aktif$/)).toBeVisible();

@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useBlocker } from "@tanstack/react-router";
 import { CheckCheck } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { ApiError, errorMessage, type AiDraft, type RoomItem } from "@/api/client";
 import { PageHead } from "@/components/teacher/PageHead";
@@ -26,6 +26,7 @@ import {
   reviewSummary,
   toReviewItems,
   useSaveDrafts,
+  withoutImage,
   type DraftDecision,
   type ReviewItem,
 } from "@/lib/teacher";
@@ -34,6 +35,10 @@ import { ReviewDraftCard } from "./ReviewDraftCard";
 import { ReviewSaveBar } from "./ReviewSaveBar";
 
 export const DRAFTS_GONE_MESSAGE = "Draf ini sudah disimpan atau tidak berlaku lagi.";
+
+/** Ask for new signed picture URLs this long before the old ones expire. */
+const URL_REFRESH_MARGIN_MS = 60_000;
+const URL_REFRESH_MIN_MS = 5_000;
 
 export interface AiReviewScreenProps {
   room: RoomItem;
@@ -48,6 +53,8 @@ export interface AiReviewScreenProps {
  * Layar "Tinjau draf soal" (frame 6A–6C, 7G, 7H, 9C): draf dari AI belum
  * masuk room; guru menerima, mengubah, atau membuang tiap draf, lalu Simpan
  * ke room dalam satu transaksi. Teks AI selalu dirender sebagai teks biasa.
+ * Gambar draf (S20) memakai URL bertanda tangan yang berumur 15 menit, jadi
+ * layar ini memintanya lagi sebelum habis.
  */
 export function AiReviewScreen({ room, generationId, onExit, onSaved }: AiReviewScreenProps) {
   const generation = useQuery(generationQueryOptions(room.id, generationId));
@@ -65,6 +72,26 @@ export function AiReviewScreen({ room, generationId, onExit, onSaved }: AiReview
   const drafts = data?.status === "succeeded" && data.saved_count === 0 ? data.drafts : [];
   // Keputusan guru hidup di layar ini; draf dari server hanya titik awalnya.
   if (items === null && drafts.length > 0) setItems(toReviewItems(drafts));
+
+  // Signed picture URLs are short-lived: ask for new ones shortly before
+  // they expire. The teacher's decisions live in `items` and are not touched.
+  const urlsExpireAt = data?.image_urls_expire_at;
+  const refetchGeneration = generation.refetch;
+  useEffect(() => {
+    if (!urlsExpireAt) return;
+    const wait = new Date(urlsExpireAt).getTime() - Date.now() - URL_REFRESH_MARGIN_MS;
+    const timer = setTimeout(() => void refetchGeneration(), Math.max(wait, URL_REFRESH_MIN_MS));
+    return () => clearTimeout(timer);
+  }, [urlsExpireAt, refetchGeneration]);
+  const freshUrls = new Map(
+    drafts.flatMap((draft) => (draft.image_key ? [[draft.image_key, draft] as const] : [])),
+  );
+  const withFreshUrls = (draft: AiDraft): AiDraft => {
+    const fresh = draft.image_key ? freshUrls.get(draft.image_key) : undefined;
+    return fresh
+      ? { ...draft, image_url: fresh.image_url, image_thumb_url: fresh.image_thumb_url }
+      : draft;
+  };
 
   const list = items ?? [];
   const counts = reviewCounts(list);
@@ -132,6 +159,7 @@ export function AiReviewScreen({ room, generationId, onExit, onSaved }: AiReview
         generation_id: generationId,
         questions: accepted.map((item) => ({
           body: item.draft.body,
+          image_key: item.draft.image_key ?? undefined,
           options: item.draft.options.map((option) => ({
             body: option.body,
             is_correct: option.is_correct,
@@ -233,7 +261,7 @@ export function AiReviewScreen({ room, generationId, onExit, onSaved }: AiReview
           <ReviewDraftCard
             key={item.key}
             number={index + 1}
-            draft={item.draft}
+            draft={withFreshUrls(item.draft)}
             decision={item.decision}
             editing={editingKey === item.key}
             disabled={save.isPending || (editingKey !== null && editingKey !== item.key)}
@@ -248,6 +276,7 @@ export function AiReviewScreen({ room, generationId, onExit, onSaved }: AiReview
             }}
             onDiscard={() => setDecision(item.key, "discarded")}
             onRestore={() => setDecision(item.key, "undecided")}
+            onRemoveImage={() => setDecision(item.key, item.decision, withoutImage(item.draft))}
           />
         ))}
       </div>

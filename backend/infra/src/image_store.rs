@@ -91,10 +91,17 @@ impl ImageStore for LocalImageStore {
     async fn delete(&self, key: &str) -> Result<(), ImageStoreError> {
         let path = self.resolve(key)?;
         match tokio::fs::remove_file(&path).await {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e.into()),
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
         }
+        // A question image lives alone in `questions/<sha256>/`: drop the
+        // folder once its last file is gone, so deleted pictures leave nothing
+        // behind. `remove_dir` refuses a folder that still has files.
+        if let Some(parent) = path.parent().filter(|parent| *parent != self.root) {
+            let _ = tokio::fs::remove_dir(parent).await;
+        }
+        Ok(())
     }
 }
 
@@ -122,6 +129,30 @@ mod tests {
             store.get("/abs").await,
             Err(ImageStoreError::InvalidKey(_))
         ));
+
+        tokio::fs::remove_dir_all(&dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn deleting_the_last_file_drops_its_folder_but_never_the_root() {
+        let dir = std::env::temp_dir().join(format!("boemi-imgstore-dir-{}", std::process::id()));
+        let store = LocalImageStore::new(&dir);
+
+        store.put("questions/abc/full.webp", b"a").await.unwrap();
+        store.put("questions/abc/thumb.webp", b"b").await.unwrap();
+        store.delete("questions/abc/thumb.webp").await.unwrap();
+        assert!(dir.join("questions/abc").is_dir(), "masih ada full.webp");
+        store.delete("questions/abc/full.webp").await.unwrap();
+        assert!(!dir.join("questions/abc").exists());
+        // Deleting again, or a key that was never there, stays quiet.
+        store.delete("questions/abc/full.webp").await.unwrap();
+
+        store.put("logo.webp", b"c").await.unwrap();
+        store.delete("logo.webp").await.unwrap();
+        assert!(dir.is_dir(), "folder akar tidak ikut dihapus");
+        // The folder is made again on the next write.
+        store.put("questions/abc/full.webp", b"d").await.unwrap();
+        assert_eq!(store.get("questions/abc/full.webp").await.unwrap(), b"d");
 
         tokio::fs::remove_dir_all(&dir).await.unwrap();
     }

@@ -13,6 +13,7 @@ import {
   AI_DAILY_LIMIT,
   AI_MONTHLY_LIMIT,
   AI_UNAVAILABLE,
+  TOPIC_MAX,
   aiButtonHint,
   aiButtonState,
   aiStatusQueryOptions,
@@ -204,9 +205,16 @@ export function useAiAssist({
           return;
         }
         switch (error.code) {
-          case "VALIDATION_ERROR":
-            setServerErrors(fieldErrors(error));
+          case "VALIDATION_ERROR": {
+            const fields = fieldErrors(error);
+            setServerErrors(fields);
+            // Sekolah mematikan gambar soal setelah form dibuka: pilihannya
+            // hilang dari form, jadi alasannya tampil di atas form.
+            if (fields.include_figures) {
+              setNotice({ variant: "warning", text: fields.include_figures });
+            }
             break;
+          }
           case "AI_GENERATE_IN_PROGRESS":
             if (error.generationId) setTracked({ id: error.generationId, resumed: true });
             setFormOpen(false);
@@ -238,9 +246,14 @@ export function useAiAssist({
 
   const onError = (error: unknown) => toast({ title: errorMessage(error), variant: "error" });
 
-  const cancelRequest = (reopenForm: boolean) => {
+  /** `suggestedTopic`: saran yang dipilih di dialog Sebagian relevan, pengganti topik lama. */
+  const cancelRequest = (reopenForm: boolean, suggestedTopic?: string) => {
     if (!generation) return;
-    const values = formValuesFromParams(generation.params);
+    const previous = formValuesFromParams(generation.params);
+    const values =
+      suggestedTopic === undefined
+        ? previous
+        : { ...previous, topic: suggestedTopic.slice(0, TOPIC_MAX) };
     cancel.mutate(generation.id, {
       onSuccess: (result) => {
         handled.current = result.id;
@@ -319,6 +332,7 @@ export function useAiAssist({
           dailyLimit={status.data.daily_limit}
           capacity={status.data.room_capacity_left}
           questionLimit={status.data.max_questions_per_request}
+          figuresAvailable={status.data.figures_available}
           gradeHint={
             status.data.suggested_grade
               ? "Terisi dari kelas sasaran room"
@@ -348,6 +362,7 @@ export function useAiAssist({
           processing={confirm.isPending ? "continue" : cancel.isPending ? "edit" : null}
           onContinue={() => confirm.mutate(generation.id, { onError })}
           onEditTopic={() => cancelRequest(true)}
+          onPickSuggestion={(suggestion) => cancelRequest(true, suggestion)}
         />
       ) : null}
       <ConfirmDialog

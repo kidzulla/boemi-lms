@@ -13,7 +13,7 @@ use axum::{
     routing::{get, post},
 };
 use boemi_domain::ai::generation::{
-    Draft, GenerateParams, GenerationErrorCode, GenerationStatus, Relevance,
+    DraftOption, GenerateParams, GenerationErrorCode, GenerationStatus, Relevance,
 };
 use serde::Serialize;
 use time::OffsetDateTime;
@@ -27,6 +27,26 @@ use crate::{
     services,
     state::AppState,
 };
+
+/// Satu draf soal di layar tinjauan. Hanya untuk guru pemilik room: memuat
+/// kunci jawaban. Menjadi soal hanya lewat `questions/batch`.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct GenerationDraft {
+    pub body: String,
+    /// Tepat satu `is_correct`.
+    pub options: Vec<DraftOption>,
+    /// Kunci gambar soal (S20): diagram dari AI yang sudah dirasterkan server
+    /// menjadi WebP. Kirim apa adanya ke `questions/batch`, atau hilangkan
+    /// untuk menyimpan soal tanpa gambar. Tidak ada = draf tanpa gambar.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_key: Option<String>,
+    /// URL bertanda tangan gambar ukuran penuh; berlaku sampai
+    /// `image_urls_expire_at`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_thumb_url: Option<String>,
+}
 
 /// Satu permintaan generate. Kegagalan provider, waktu habis, dan topik tidak
 /// relevan tampil di sini sebagai `status` + `error_code`, bukan kode HTTP.
@@ -45,7 +65,14 @@ pub struct GenerationResponse {
     /// Draf yang lolos pemeriksaan server; hanya terisi saat `succeeded`,
     /// belum disimpan, dan belum kedaluwarsa. Teks dari AI: tampilkan sebagai
     /// teks biasa.
-    pub drafts: Vec<Draft>,
+    pub drafts: Vec<GenerationDraft>,
+    /// Kapan `image_url` pada draf kedaluwarsa (15 menit); hanya ada bila
+    /// ada draf bergambar. Ambil ulang resource ini untuk URL baru.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub image_urls_expire_at: Option<OffsetDateTime>,
     /// Jumlah soal yang diminta.
     pub requested_count: u32,
     /// Jumlah draf yang lolos pemeriksaan.
@@ -128,7 +155,7 @@ pub async fn discard(
         (status = 403, description = "FORBIDDEN: bukan guru atau room guru lain", body = ErrorBody),
         (status = 404, description = "NOT_FOUND", body = ErrorBody),
         (status = 409, description = "ROOM_LOCKED, AI_DISABLED, atau AI_GENERATE_IN_PROGRESS (body memuat `generation_id`)", body = ErrorBody),
-        (status = 422, description = "VALIDATION_ERROR: `grade`, `subject`, `topic`, `option_count`, atau `question_count`", body = ErrorBody),
+        (status = 422, description = "VALIDATION_ERROR: `grade`, `subject`, `topic`, `option_count`, `question_count`, atau `include_figures` (gambar belum diizinkan super admin)", body = ErrorBody),
         (status = 429, description = "AI_DAILY_LIMIT_REACHED atau AI_MONTHLY_LIMIT_REACHED (body memuat `resets_at`)", body = ErrorBody),
     )
 )]

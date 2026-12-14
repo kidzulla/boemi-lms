@@ -59,6 +59,9 @@ pub struct AiConfigResponse {
     /// Batas token per bulan untuk seluruh sekolah; `null` = tanpa batas (K9).
     pub monthly_token_limit: Option<i64>,
     pub enabled: bool,
+    /// Super admin mengizinkan AI membuat gambar soal (S20, ADR-26); bawaan
+    /// `false`. Guru tetap memilih sendiri di setiap permintaan.
+    pub figures_enabled: bool,
     #[serde(with = "time::serde::rfc3339::option")]
     pub verified_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -120,6 +123,10 @@ pub struct SaveAiConfigRequest {
     pub max_questions_per_request: Option<i64>,
     #[serde(default)]
     pub monthly_token_limit: Option<i64>,
+    /// Izinkan AI membuat gambar soal (S20). Tidak dikirim = nilai tersimpan
+    /// dipertahankan (bawaan `false`).
+    #[serde(default)]
+    pub figures_enabled: Option<bool>,
     /// Wajib `true` saat penyedia baru atau berganti (FR-82).
     #[serde(default)]
     pub consent: Option<bool>,

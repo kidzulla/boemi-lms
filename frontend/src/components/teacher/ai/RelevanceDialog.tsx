@@ -17,17 +17,20 @@ export interface RelevanceDialogProps {
   reason: string;
   topic: string;
   suggestions: string[];
-  /** Tombol yang sedang diproses; keduanya nonaktif selama itu. */
+  /** Tombol yang sedang diproses; semua pilihan nonaktif selama itu. */
   processing?: "continue" | "edit" | null;
   onContinue: () => void;
   /** Juga dipanggil saat Escape: peringatan ini wajib dijawab. */
   onEditTopic: () => void;
+  /** Saran dipilih: seperti Ubah topik, tetapi form dibuka dengan saran itu. */
+  onPickSuggestion: (suggestion: string) => void;
 }
 
 /**
  * Peringatan "Sebagian relevan" (frame 4): tanpa tombol X, dua pilihan sama
  * lebar. Tetap buat soal melanjutkan permintaan; Ubah topik membatalkannya
- * dan membuka form lagi dengan isian lama. Jatah belum berkurang.
+ * dan membuka form lagi dengan isian lama; memilih saran membatalkannya dan
+ * membuka form dengan Bab atau subbab berisi saran itu. Jatah belum berkurang.
  */
 export function RelevanceDialog({
   open,
@@ -39,6 +42,7 @@ export function RelevanceDialog({
   processing = null,
   onContinue,
   onEditTopic,
+  onPickSuggestion,
 }: RelevanceDialogProps) {
   const busy = processing !== null;
   return (
@@ -71,7 +75,12 @@ export function RelevanceDialog({
             <span className="text-sm font-medium text-text">Saran topik</span>
             <div className="flex flex-wrap gap-2">
               {suggestions.map((suggestion) => (
-                <SuggestionChip key={suggestion} label={suggestion} />
+                <SuggestionChip
+                  key={suggestion}
+                  label={suggestion}
+                  disabled={busy}
+                  onPick={onPickSuggestion}
+                />
               ))}
             </div>
           </div>
